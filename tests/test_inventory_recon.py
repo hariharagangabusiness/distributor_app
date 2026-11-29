@@ -48,9 +48,9 @@ class ExpectedStockTests(ReconBase):
     def test_quantities_and_values_cycle_one(self):
         r = self.row(recon.compute("2026-09-01", "2026-09-30"))
         self.assertEqual((r["opening_qty"], r["purchased_qty"], r["sold_qty"], r["adjusted_qty"], r["expected_qty"]),
-                         (100, 50, 30, -1, 119))  # sold = 20 direct + 10 issued; draft/cancelled/credited-sale add nothing
+                         (100, 50, 28, -3, 119))  # sold = 20 direct + 10 issued - 2 returned (net); draft/cancelled/credited-sale add nothing
         self.assertEqual((r["opening_val"], r["purchased_val"], r["sold_val"], r["adjusted_val"], r["expected_val"]),
-                         (5000, 2500, 1500, -50, 5950))
+                         (5000, 2500, 1400, -150, 5950))
         self.assertIsNone(r["variance_qty"])
 
     def test_variance_and_value(self):
@@ -117,7 +117,7 @@ class SignOffTests(ReconBase):
         self.sign()
         r = self.row(recon.itd_rows("2026-10-31"))
         self.assertEqual((r["opening_qty"], r["purchased_qty"], r["sold_qty"], r["adjusted_qty"], r["expected_qty"]),
-                         (100, 80, 30, -1, 149))
+                         (100, 80, 28, -3, 149))
         # counted 115 + 30 purchased since = 145 vs ledger-expected 149 -> the unresolved -4 persists
         self.assertEqual((r["physical_qty"], r["variance_qty"], r["variance_val"]), (145, -4, -200))
 
