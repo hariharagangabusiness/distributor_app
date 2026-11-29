@@ -61,9 +61,13 @@
 
       {% if can_access('inventory') %}
       <li class="nav-section" data-group="inventory">Inventory <i class="bi bi-chevron-down nav-section-chevron"></i></li>
-      <li class="nav-item nav-collapsible" data-group="inventory"><a class="nav-link {% if request.path.startswith('/inventory') %}active{% endif %}" href="{{ url_for('inventory_list') }}"><i class="bi bi-box-seam"></i> Products & Stock
+      <li class="nav-item nav-collapsible" data-group="inventory"><a class="nav-link {% if request.path.startswith('/inventory') and not request.path.startswith('/inventory-recon') %}active{% endif %}" href="{{ url_for('inventory_list') }}"><i class="bi bi-box-seam"></i> Products & Stock
         {% if alert_counts.low or alert_counts.over %}<span class="badge text-bg-warning ms-1">{{ alert_counts.low + alert_counts.over }}</span>{% endif %}
       </a></li>
+      {% endif %}
+      {% if can_access('inventory_recon') %}
+      {% if not can_access('inventory') %}<li class="nav-section" data-group="inventory">Inventory <i class="bi bi-chevron-down nav-section-chevron"></i></li>{% endif %}
+      <li class="nav-item nav-collapsible" data-group="inventory"><a class="nav-link {% if request.path.startswith('/inventory-recon') %}active{% endif %}" href="{{ url_for('inventory_recon') }}"><i class="bi bi-clipboard-data"></i> Recon</a></li>
       {% endif %}
 
       {% if can_access('suppliers') or can_access('purchases') %}

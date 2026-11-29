@@ -359,6 +359,171 @@ def inventory_reconciliation_detail(pid):
 
 
 # ---------------------------------------------------------------------
+# Inventory Recon (monthly audit cycles + Inception-to-Date). Maths and cycle
+# lifecycle live in core/recon.py. Sign-off is audit-only: it never writes to
+# InventoryTransactions - fix stock afterwards with inventory_adjust(), dating
+# the adjustment on/before the closed period end so it isn't double counted
+# against the carried-forward count in the next cycle.
+# ---------------------------------------------------------------------
+
+def _valid_date(s):
+    from datetime import date
+    try:
+        return date.fromisoformat(s or "").isoformat()
+    except ValueError:
+        return None
+
+
+def _recon_context(args):
+    """Rows + view state for the Recon page and its exports (same filters -> same numbers)."""
+    from core import recon
+    view = "itd" if args.get("view") == "itd" else "cycle"
+    as_of = _valid_date(args.get("as_of")) or today_str()
+    open_cycle = recon.get_open_cycle()
+    signed = db.query("""SELECT c.*, u.Username FROM inventory_recon_cycles c LEFT JOIN Users u ON u.UserID = c.signed_off_by
+                        WHERE c.status='signed_off' ORDER BY c.period_end DESC, c.id DESC""")
+    selected = open_cycle
+    if view == "cycle" and args.get("cycle", "").isdigit():
+        selected = next((c for c in signed if c["id"] == int(args["cycle"])), open_cycle)
+    editable = False
+    if view == "itd":
+        rows, period = recon.itd_rows(as_of), ("Inception", as_of)
+    elif selected["status"] == "signed_off":
+        rows, period, as_of = recon.signed_cycle_rows(selected["id"]), (selected["period_start"], selected["period_end"]), selected["period_end"]
+    else:
+        as_of = max(as_of, selected["period_start"])
+        rows, period, editable = recon.open_cycle_rows(selected, as_of), (selected["period_start"], as_of), True
+    q = (args.get("q") or "").strip().lower()
+    if q:
+        rows = [r for r in rows if q in r["ProductName"].lower() or q in (r["SKU"] or "").lower() or q in (r["Category"] or "").lower()]
+    summaries = {r["cycle_id"]: {"count": r["n"], "val": r["v"]} for r in db.query(
+        """SELECT cycle_id, SUM(ABS(COALESCE(variance_qty,0)) > 0.001) n, SUM(COALESCE(variance_val,0)) v
+           FROM inventory_recon_lines GROUP BY cycle_id""")}
+    return dict(view=view, as_of=as_of, rows=rows, totals=recon.totals(rows), open_cycle=open_cycle, signed=signed, summaries=summaries,
+                selected=selected, editable=editable, period=period, q=args.get("q", ""))
+
+
+@bp.route("/inventory-recon")
+def inventory_recon():
+    return render_template("inventory_recon.html", today=today_str(), **_recon_context(request.args))
+
+
+def _recon_user_or_redirect():
+    """Save/sign-off need the sign-off tab (path rule) AND the view tab."""
+    from core.auth import user_can_access
+    user = get_current_user()
+    if not user_can_access(user, "inventory_recon"):
+        flash("You don't have access to Inventory Recon.", "error")
+        return None, redirect(url_for("inventory_list"))
+    return user, None
+
+
+def _parse_counts(form):
+    """({pid: qty|None}, {pid: remarks}) from the phys_<pid>/rem_<pid> inputs. Raises ValueError on a bad/negative number."""
+    qtys, rems = {}, {}
+    for k, v in form.items():
+        if k.startswith("phys_"):
+            pid = int(k[5:])
+            v = v.strip()
+            qtys[pid] = None if v == "" else float(v)
+            if qtys[pid] is not None and qtys[pid] < 0:
+                raise ValueError("Physical quantity cannot be negative.")
+        elif k.startswith("rem_"):
+            rems[int(k[4:])] = v
+    return qtys, rems
+
+
+def _recon_back():
+    return redirect(url_for("inventory_recon"))
+
+
+@bp.route("/inventory-recon/save", methods=["POST"])
+def inventory_recon_save():
+    from core import recon
+    user, bounce = _recon_user_or_redirect()
+    if bounce:
+        return bounce
+    try:
+        cycle_id = int(request.form["cycle_id"])
+        qtys, rems = _parse_counts(request.form)
+        if request.form.get("action") == "prefill":
+            live = {p["ProductID"]: p["CurrentStock"] for p in get_products_with_stock(active_only=False)}
+            for pid in qtys:
+                if qtys[pid] is None:
+                    qtys[pid] = round(live.get(pid, 0), 2)
+        recon.save_counts(cycle_id, qtys, rems)
+    except (ValueError, KeyError) as e:
+        flash(f"Could not save: {e}", "error")
+        return _recon_back()
+    flash("Physical counts pre-filled from live stock." if request.form.get("action") == "prefill" else "Physical counts saved.", "success")
+    return _recon_back()
+
+
+@bp.route("/inventory-recon/signoff", methods=["POST"])
+def inventory_recon_signoff():
+    from core import recon
+    user, bounce = _recon_user_or_redirect()
+    if bounce:
+        return bounce
+    try:
+        cycle_id = int(request.form["cycle_id"])
+        qtys, rems = _parse_counts(request.form)
+        with db.transaction():  # counts typed but not yet saved are saved and signed together
+            recon.save_counts(cycle_id, qtys, rems)
+            recon.sign_off(cycle_id, request.form.get("period_end"), user["UserID"], request.form.get("notes", ""))
+    except (ValueError, KeyError) as e:
+        flash(f"Could not sign off: {e}", "error")
+        return _recon_back()
+    flash("Cycle signed off. The next cycle is now open. Live stock was NOT changed - post any "
+          "corrections via Adjust Stock.", "success")
+    return _recon_back()
+
+
+@bp.route("/inventory-recon/export")
+def inventory_recon_export():
+    import csv
+    import io
+    from flask import Response, send_file
+    from formatting import indian_number_format as fmt
+    ctx = _recon_context(request.args)
+    cols = ["opening", "purchased", "sold", "adjusted", "expected", "physical", "variance"]
+    out = []
+    for r in ctx["rows"]:
+        d = {"SKU": r["SKU"] or "", "Product": r["ProductName"], "Unit Cost (Rs)": fmt(r["unit_cost"])}
+        for c in cols:
+            d[f"{c.title()} Qty"] = "" if r[c + "_qty"] is None else r[c + "_qty"]
+            d[f"{c.title()} Value (Rs)"] = "" if r[c + "_val"] is None else fmt(r[c + "_val"])
+        out.append(d)
+    name = f"Inventory_Recon_{ctx['view']}_{ctx['as_of']}"
+    if request.args.get("fmt") == "pdf":
+        from blueprints.customers import rows_to_pdf
+        return send_file(rows_to_pdf(out, f"Inventory Recon ({ctx['period'][0]} to {ctx['period'][1]})"),
+                         as_attachment=True, download_name=name + ".pdf", mimetype="application/pdf")
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=list(out[0].keys()) if out else ["Product"])
+    w.writeheader()
+    w.writerows(out)
+    return Response(buf.getvalue(), mimetype="text/csv", headers={"Content-Disposition": f"attachment; filename={name}.csv"})
+
+
+@bp.route("/inventory-recon/<int:pid>/drill")
+def inventory_recon_drill(pid):
+    """Every ledger entry behind a product's recon numbers for [start, end]."""
+    start, end = _valid_date(request.args.get("start")) or "", _valid_date(request.args.get("end")) or today_str()
+    product = db.query("SELECT * FROM Products WHERE ProductID=?", (pid,), one=True)
+    if not product:
+        flash("Product not found.", "error")
+        return _recon_back()
+    entries = db.query("""SELECT it.*, p.PONumber, s.InvoiceNumber
+                        FROM InventoryTransactions it
+                        LEFT JOIN Purchases p ON it.RefType='Purchase' AND p.PurchaseID = it.RefID
+                        LEFT JOIN Sales s ON it.RefType='Sale' AND s.SaleID = it.RefID
+                        WHERE it.ProductID=? AND it.TransactionDate >= ? AND it.TransactionDate <= ?
+                        ORDER BY it.TransactionDate, it.TransactionID""", (pid, start, end))
+    return render_template("inventory_recon_drill.html", product=product, entries=entries, start=start, end=end)
+
+
+# ---------------------------------------------------------------------
 # Direct Sale Review queue - every "Sale"-type InventoryTransactions row
 # (stock deducted straight from the warehouse, beyond what was issued to a
 # salesperson) is parked here for an Admin to confirm it isn't a duplicate

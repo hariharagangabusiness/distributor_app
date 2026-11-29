@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+{% block title %}Inventory Recon{% endblock %}
+{% block page_title %}Inventory Recon{% endblock %}
+{% macro qv(q, v) %}<div>{{ q|round(2) }}</div><div class="text-muted small">{{ v|inr }}</div>{% endmacro %}
+{% macro badge(q, v) %}
+  {% if q is none %}<span class="badge text-bg-secondary">not counted</span>
+  {% elif q|abs < 0.005 %}<span class="badge text-bg-success">0</span>
+  {% else %}<span class="badge {{ 'text-bg-danger' if q < 0 else 'text-bg-warning' }}">{{ '%+.2f'|format(q) }}</span><div class="small {{ 'text-danger' if q < 0 else 'text-warning-emphasis' }}">{{ v|inr }}</div>{% endif %}
+{% endmacro %}
+{% block content %}
+{% set can_edit = editable and can_access('inventory_recon_signoff') %}
+{% set t = totals %}
+<div class="dash-hig hig">
+
+<form method="get" class="d-flex flex-wrap gap-2 align-items-end mb-3" id="recon-filter">
+  <input type="hidden" name="view" value="{{ view }}">
+  <div class="btn-group" role="group">
+    <a href="{{ url_for('inventory_recon', view='cycle') }}" class="btn {{ 'btn-primary' if view=='cycle' else 'btn-outline-secondary' }}">Monthly Cycle</a>
+    <a href="{{ url_for('inventory_recon', view='itd') }}" class="btn {{ 'btn-primary' if view=='itd' else 'btn-outline-secondary' }}">Inception to Date</a>
+  </div>
+  {% if view == 'cycle' %}
+  <div><label class="form-label small mb-0">Cycle</label>
+    <select name="cycle" class="form-select" onchange="this.form.submit()">
+      <option value="{{ open_cycle.id }}" {% if selected.id == open_cycle.id %}selected{% endif %}>Current open cycle (from {{ open_cycle.period_start|dmy }})</option>
+      {% for c in signed %}<option value="{{ c.id }}" {% if selected.id == c.id %}selected{% endif %}>{{ c.period_start|dmy }} – {{ c.period_end|dmy }} · signed off {{ c.signed_off_at[:10]|dmy }} by {{ c.Username or '—' }}</option>{% endfor %}
+    </select></div>
+  {% endif %}
+  {% if view == 'itd' or editable %}
+  <div><label class="form-label small mb-0">As-of date</label>
+    <input type="date" name="as_of" value="{{ as_of }}" max="{{ today }}" class="form-control" onchange="this.form.submit()"></div>
+  {% endif %}
+  <div><label class="form-label small mb-0">Search</label>
+    <input type="text" name="q" value="{{ q }}" class="form-control" placeholder="Product / SKU / category"></div>
+  <button class="btn btn-outline-secondary" type="submit">Filter</button>
+  <div class="ms-auto d-flex gap-2">
+    <a class="btn btn-outline-secondary" href="{{ url_for('inventory_recon_export', view=view, cycle=selected.id, as_of=as_of, q=q, fmt='csv') }}"><i class="bi bi-filetype-csv"></i> CSV</a>
+    <a class="btn btn-outline-secondary" href="{{ url_for('inventory_recon_export', view=view, cycle=selected.id, as_of=as_of, q=q, fmt='pdf') }}"><i class="bi bi-file-earmark-pdf"></i> PDF</a>
+  </div>
+</form>
+
+<p class="text-muted small mb-2">
+  {% if view == 'itd' %}Inception to {{ as_of|dmy }}
+  {% elif selected.status == 'signed_off' %}Signed-off cycle {{ selected.period_start|dmy }} – {{ selected.period_end|dmy }} (read-only)
+  {% else %}Open cycle {{ selected.period_start|dmy }} – {{ as_of|dmy }}{% endif %}
+  · Valued at each product's standard cost.
+</p>
+
+<div class="row g-2 mb-3">
+  {% for label, key, sign in [('Opening','opening',''),('Purchases','purchased','+'),('Sales','sold','−'),('Adjustments / Returns','adjusted','±'),('Expected','expected',''),('Physical','physical',''),('Net Variance','variance','')] %}
+  <div class="col-6 col-md"><div class="card h-100"><div class="card-body py-2">
+    <div class="text-muted small">{{ sign }} {{ label }}</div>
+    <div class="fs-5 fw-bold {% if key=='variance' and t.variance_val|abs > 0.005 %}text-danger{% endif %}">{{ t[key ~ '_qty']|round(2) }}</div>
+    <div class="small text-muted">{{ t[key ~ '_val']|inr }}</div>
+  </div></div></div>
+  {% endfor %}
+</div>
+
+<form method="post" id="recon-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="cycle_id" value="{{ selected.id }}">
+  {% if can_edit %}
+  <div class="d-flex gap-2 mb-2">
+    <button class="btn btn-primary" formaction="{{ url_for('inventory_recon_save') }}"><i class="bi bi-save"></i> Save counts</button>
+    <button class="btn btn-outline-secondary" name="action" value="prefill" formaction="{{ url_for('inventory_recon_save') }}"
+            onclick="return confirm('Fill every EMPTY physical count with the current live system stock?')"><i class="bi bi-magic"></i> Pre-fill empty counts from live stock</button>
+  </div>
+  {% endif %}
+  <div class="card"><div class="table-responsive">
+  <table class="table table-hover mb-0 align-middle text-end" id="tbl-recon">
+    <thead><tr>
+      <th class="text-start">Product</th><th>Unit cost</th><th>Opening</th><th>Purchases (+)</th><th>Sales (−)</th>
+      <th>Adj / Returns</th><th>Expected</th><th>Physical</th><th>Variance</th><th></th>
+    </tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td class="text-start">{{ r.ProductName }}<div class="text-muted small">{{ r.SKU or '' }}{% if r.Category %} · {{ r.Category }}{% endif %}</div>
+          {% if can_edit %}<input type="text" name="rem_{{ r.ProductID }}" value="{{ r.remarks }}" class="form-control form-control-sm mt-1" placeholder="Remarks" style="min-width:140px">
+          {% elif r.remarks %}<div class="small fst-italic">{{ r.remarks }}</div>{% endif %}</td>
+        <td>{{ r.unit_cost|inr }}</td>
+        <td>{{ qv(r.opening_qty, r.opening_val) }}</td>
+        <td>{{ qv(r.purchased_qty, r.purchased_val) }}</td>
+        <td>{{ qv(r.sold_qty, r.sold_val) }}</td>
+        <td>{{ qv(r.adjusted_qty, r.adjusted_val) }}</td>
+        <td class="fw-bold">{{ qv(r.expected_qty, r.expected_val) }}</td>
+        <td>
+          {% if can_edit %}
+            <input type="number" step="any" min="0" name="phys_{{ r.ProductID }}" value="{{ '' if r.physical_qty is none else r.physical_qty }}"
+                   data-cost="{{ r.unit_cost }}" class="form-control form-control-sm text-end phys-in" style="width:90px;margin-left:auto">
+            <div class="text-muted small phys-val">{{ '' if r.physical_val is none else r.physical_val|inr }}</div>
+          {% elif r.physical_qty is none %}<span class="text-muted">—</span>
+          {% else %}{{ qv(r.physical_qty, r.physical_val) }}{% endif %}
+        </td>
+        <td>{{ badge(r.variance_qty, r.variance_val) }}</td>
+        <td><a class="btn btn-sm btn-outline-secondary" title="Purchases, sales and adjustments behind these numbers"
+               href="{{ url_for('inventory_recon_drill', pid=r.ProductID, start=(selected.period_start if view=='cycle' else ''), end=as_of) }}"><i class="bi bi-list-ul"></i></a></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="10" class="text-center text-muted py-4">No products with activity in this period.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div></div>
+
+  {% if can_edit %}
+  <div class="card mt-3"><div class="card-body">
+    <h6>Sign off this cycle</h6>
+    <p class="mb-2 small">{{ t.variance_count }} product(s) with a variance · net variance <strong>{{ t.variance_val|inr }}</strong>.
+      Sign-off freezes this snapshot and opens the next cycle with today's counts carried forward.
+      <strong>It does not change live stock</strong> — post corrections afterwards with <em>Adjust Stock</em>, dated on or before the period end.</p>
+    {% if can_access('inventory_recon_signoff') %}
+    <div class="row g-2 align-items-end">
+      <div class="col-md-3"><label class="form-label small mb-0">Period end</label>
+        <input type="date" name="period_end" value="{{ as_of }}" min="{{ selected.period_start }}" max="{{ today }}" class="form-control" required></div>
+      <div class="col-md-6"><label class="form-label small mb-0">Notes</label>
+        <input type="text" name="notes" class="form-control" placeholder="Optional notes for the audit log"></div>
+      <div class="col-md-3"><button class="btn btn-danger w-100" formaction="{{ url_for('inventory_recon_signoff') }}"
+          onclick="return confirm('Sign off and lock this cycle? This cannot be undone.')"><i class="bi bi-lock"></i> Sign Off &amp; Start Next Cycle</button></div>
+    </div>
+    {% endif %}
+  </div></div>
+  {% endif %}
+</form>
+
+{% if selected.status == 'signed_off' and view == 'cycle' and selected.notes %}
+<div class="alert alert-secondary mt-3 mb-0"><strong>Sign-off notes:</strong> {{ selected.notes }}</div>
+{% endif %}
+
+<h6 class="mt-4">Sign-off audit log</h6>
+<div class="card"><div class="table-responsive">
+<table class="table mb-0 align-middle">
+  <thead><tr><th>Period</th><th>Signed off by</th><th>When</th><th class="text-end">Variances</th><th class="text-end">Net variance</th><th>Notes</th></tr></thead>
+  <tbody>
+  {% for c in signed %}
+    {% set s = summaries.get(c.id, {'count': 0, 'val': 0}) %}
+    <tr>
+      <td><a href="{{ url_for('inventory_recon', cycle=c.id) }}">{{ c.period_start|dmy }} – {{ c.period_end|dmy }}</a></td>
+      <td>{{ c.Username or '—' }}</td><td>{{ c.signed_off_at }}</td>
+      <td class="text-end">{{ s.count }}</td><td class="text-end">{{ s.val|inr }}</td><td>{{ c.notes or '' }}</td>
+    </tr>
+  {% else %}<tr><td colspan="6" class="text-center text-muted py-3">No cycles signed off yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div></div>
+</div>
+<script>
+document.querySelectorAll('.phys-in').forEach(function (el) {
+  el.addEventListener('input', function () {
+    var v = parseFloat(el.value), c = parseFloat(el.dataset.cost) || 0;
+    el.nextElementSibling.textContent = isNaN(v) ? '' : '₹' + (v * c).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  });
+});
+</script>
+{% endblock %}

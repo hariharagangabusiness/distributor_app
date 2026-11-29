@@ -1015,6 +1015,60 @@ CREATE TABLE IF NOT EXISTS DirectSaleReviews (
     FOREIGN KEY (StockIssueID) REFERENCES StockIssues(IssueID)
 );
 
+-- Inventory Recon: monthly audit cycles. Sign-off snapshots into inventory_recon_lines and
+-- NEVER touches InventoryTransactions (staff still fix stock via inventory_adjust()).
+-- period_end is NULL while a cycle is open (chosen at sign-off).
+CREATE TABLE IF NOT EXISTS inventory_recon_cycles (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    period_start  TEXT NOT NULL,
+    period_end    TEXT,
+    status        TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','signed_off')),
+    signed_off_by INTEGER,
+    signed_off_at TEXT,
+    notes         TEXT,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (signed_off_by) REFERENCES Users(UserID)
+);
+
+CREATE TABLE IF NOT EXISTS inventory_recon_lines (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    cycle_id      INTEGER NOT NULL,
+    product_id    INTEGER NOT NULL,
+    unit_cost     REAL NOT NULL DEFAULT 0,
+    opening_qty   REAL NOT NULL DEFAULT 0, opening_val   REAL NOT NULL DEFAULT 0,
+    purchased_qty REAL NOT NULL DEFAULT 0, purchased_val REAL NOT NULL DEFAULT 0,
+    sold_qty      REAL NOT NULL DEFAULT 0, sold_val      REAL NOT NULL DEFAULT 0,
+    adjusted_qty  REAL NOT NULL DEFAULT 0, adjusted_val  REAL NOT NULL DEFAULT 0,
+    expected_qty  REAL NOT NULL DEFAULT 0, expected_val  REAL NOT NULL DEFAULT 0,
+    physical_qty  REAL, physical_val  REAL,        -- NULL = not counted
+    variance_qty  REAL, variance_val  REAL,
+    remarks       TEXT,
+    UNIQUE (cycle_id, product_id),
+    FOREIGN KEY (cycle_id) REFERENCES inventory_recon_cycles(id) ON DELETE CASCADE,
+    FOREIGN KEY (product_id) REFERENCES Products(ProductID)
+);
+
+-- Immutability of signed-off cycles, enforced in the database itself.
+CREATE TRIGGER IF NOT EXISTS trg_recon_cycle_locked BEFORE UPDATE ON inventory_recon_cycles
+WHEN OLD.status = 'signed_off'
+BEGIN SELECT RAISE(ABORT, 'signed-off recon cycle is immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_recon_cycle_nodelete BEFORE DELETE ON inventory_recon_cycles
+WHEN OLD.status = 'signed_off'
+BEGIN SELECT RAISE(ABORT, 'signed-off recon cycle is immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_recon_lines_locked_upd BEFORE UPDATE ON inventory_recon_lines
+WHEN (SELECT status FROM inventory_recon_cycles WHERE id = OLD.cycle_id) = 'signed_off'
+BEGIN SELECT RAISE(ABORT, 'signed-off recon cycle is immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_recon_lines_locked_del BEFORE DELETE ON inventory_recon_lines
+WHEN (SELECT status FROM inventory_recon_cycles WHERE id = OLD.cycle_id) = 'signed_off'
+BEGIN SELECT RAISE(ABORT, 'signed-off recon cycle is immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_recon_lines_locked_ins BEFORE INSERT ON inventory_recon_lines
+WHEN (SELECT status FROM inventory_recon_cycles WHERE id = NEW.cycle_id) = 'signed_off'
+BEGIN SELECT RAISE(ABORT, 'signed-off recon cycle is immutable'); END;
+
 -- Tracks which migrate_*.py scripts (see run_migrations.py) have already
 -- been applied to this database, so it's safe to run the migration runner
 -- any time - already-applied ones (including everything that predates this

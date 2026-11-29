@@ -54,6 +54,8 @@ ACCESS_TABS = [
     ("dashboard", "Dashboard", "General"),
     ("reports", "Reports", "General"),
     ("inventory", "Products & Stock", "Inventory"),
+    ("inventory_recon", "Inventory Recon (view)", "Inventory"),
+    ("inventory_recon_signoff", "Inventory Recon (enter counts & sign off)", "Inventory"),
     ("suppliers", "Suppliers", "Purchasing"),
     ("purchases", "Purchases", "Purchasing"),
     ("customers", "Customers", "Sales"),
@@ -116,6 +118,11 @@ TAB_PATH_RULES = [
     ("/reports/pnl", "pnl"),
     ("/reports/accounts-receivable", "accounts_receivable"),
     ("/reports", "reports"),
+    # Recon lives under its own "/inventory-recon" prefix (NOT "/inventory/recon...", which would
+    # collide with the older "/inventory/reconciliation" page) and must precede "/inventory".
+    ("/inventory-recon/save", "inventory_recon_signoff"),
+    ("/inventory-recon/signoff", "inventory_recon_signoff"),
+    ("/inventory-recon", "inventory_recon"),
     ("/inventory", "inventory"),
     ("/suppliers", "suppliers"),
     ("/purchases", "purchases"),
@@ -171,7 +178,7 @@ def user_can_access(user, tab_key):
 # below needs to find the first tab a role actually has - covers every tab except
 # "dashboard"/"reports" themselves (handled directly by default_landing_url).
 TAB_HOME_ENDPOINT = {
-    "inventory": "inventory_list", "suppliers": "suppliers_list", "purchases": "purchases_list",
+    "inventory": "inventory_list", "inventory_recon": "inventory_recon", "suppliers": "suppliers_list", "purchases": "purchases_list",
     "customers": "customers_list", "sales": "sales_list", "sales_live": "sales_live_report",
     "stock_issues": "stock_issues_list", "stock_issues_report": "stock_issues_report",
     "targets": "targets_view", "location_tracking": "location_tracking_view",
