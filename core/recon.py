@@ -6,8 +6,16 @@ sale removes its rows), and a Stock Issue's stock-out/return/free rows are poste
 bucketing the ledger by TransactionType cannot double-count direct sales vs stock issues vs
 purchases vs adjustments.
 
-    Expected = Opening + Purchases - Sales + Adjustments/Returns
+    Expected = Opening + Purchases - Sales + Adjustments
     Variance = Physical - Expected          (Physical None = not counted -> no variance)
+
+"Sales" is NET of Return-In, not the raw Issue total: a day's Stock Issue deducts its full
+QtyIssued up front, and whatever a salesperson doesn't sell comes back as a same-size Return-In -
+counting that gross would show "sold" numbers dominated by stock that merely rode in a van for a
+day and came straight back, which isn't useful at a glance (it still nets to the same Expected/
+Variance either way). Netting Return-In into Sales here keeps the summary view to genuine
+sold-or-given-away stock; the full gross Issue/Return-In detail is still available via the
+per-product drill-down, which reads the raw ledger directly.
 
 Valuation uses Products.CostPrice (the app's standard cost) for every column, so the value
 columns reconcile exactly like the quantity columns.
@@ -46,7 +54,9 @@ def compute(start, end, opening_override=None, physical=None):
             a["purchased"] += q
         elif t in SALE_TYPES:
             a["sold"] -= q
-        else:  # Adjustment-In/Out, Return-In/Out, in-period Opening Stock
+        elif t == "Return-In":
+            a["sold"] -= q  # nets back out the Issue it reverses - see module docstring
+        else:  # Adjustment-In/Out, Return-Out, in-period Opening Stock
             a["adjusted"] += q
     rows = []
     for p in db.query("SELECT ProductID, ProductName, SKU, Category, Unit, CostPrice FROM Products ORDER BY ProductName"):

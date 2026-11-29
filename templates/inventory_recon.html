@@ -46,7 +46,7 @@
 </p>
 
 <div class="row g-2 mb-3">
-  {% for label, key, sign in [('Opening','opening',''),('Purchases','purchased','+'),('Sales','sold','−'),('Adjustments / Returns','adjusted','±'),('Expected','expected',''),('Physical','physical',''),('Net Variance','variance','')] %}
+  {% for label, key, sign in [('Opening','opening',''),('Purchases','purchased','+'),('Sales','sold','−'),('Adjustments','adjusted','±'),('Expected','expected',''),('Physical','physical',''),('Net Variance','variance','')] %}
   <div class="col-6 col-md"><div class="card h-100"><div class="card-body py-2">
     <div class="text-muted small">{{ sign }} {{ label }}</div>
     <div class="fs-5 fw-bold {% if key=='variance' and t.variance_val|abs > 0.005 %}text-danger{% endif %}">{{ t[key ~ '_qty']|round(2) }}</div>
@@ -68,8 +68,9 @@
   <div class="card"><div class="table-responsive">
   <table class="table table-hover mb-0 align-middle text-end" id="tbl-recon">
     <thead><tr>
-      <th class="text-start">Product</th><th>Unit cost</th><th>Opening</th><th>Purchases (+)</th><th>Sales (−)</th>
-      <th>Adj / Returns</th><th>Expected</th><th>Physical</th><th>Variance</th><th></th>
+      <th class="text-start">Product</th><th>Unit cost</th><th>Opening</th><th>Purchases (+)</th>
+      <th title="Net of Return-In - stock issued to a salesperson and returned unsold doesn't count as sold">Sales (−)</th>
+      <th>Adjustments</th><th>Expected</th><th>Physical</th><th>Variance</th><th></th>
     </tr></thead>
     <tbody>
     {% for r in rows %}
