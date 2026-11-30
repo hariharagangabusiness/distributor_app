@@ -652,6 +652,21 @@ CREATE TABLE IF NOT EXISTS ARReminderLog (
     FOREIGN KEY (SaleID) REFERENCES Sales(SaleID)
 );
 
+-- Free-text follow-up notes a collector leaves against an AR invoice/customer.
+CREATE TABLE IF NOT EXISTS ARReminderNotes (
+    NoteID              INTEGER PRIMARY KEY AUTOINCREMENT,
+    CustomerID          INTEGER NOT NULL,
+    SaleID              INTEGER,              -- NULL = note on the whole account
+    Note                TEXT NOT NULL,
+    CreatedByUserID     INTEGER,
+    CreatedByUsername   TEXT,
+    CreatedAt           TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (CustomerID) REFERENCES Customers(CustomerID),
+    FOREIGN KEY (SaleID) REFERENCES Sales(SaleID)
+);
+CREATE INDEX IF NOT EXISTS idx_arremindernotes_customer ON ARReminderNotes(CustomerID);
+CREATE INDEX IF NOT EXISTS idx_arremindernotes_sale ON ARReminderNotes(SaleID);
+
 -- ---------------------------------------------------------------------
 -- Employee Leave & Attendance
 -- ---------------------------------------------------------------------
