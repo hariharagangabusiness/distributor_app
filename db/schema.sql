@@ -172,7 +172,10 @@ CREATE TABLE IF NOT EXISTS CompanySettings (
     -- Accounts Receivable: once an invoice is overdue past this many days, "reminder due" is
     -- re-flagged daily instead of once every ARReminderOverdueDays - see
     -- get_ar_reminder_flags() in app.py.
-    ARReminderDailyAfterDays INTEGER NOT NULL DEFAULT 14
+    ARReminderDailyAfterDays INTEGER NOT NULL DEFAULT 14,
+    -- Two customers closer than this (meters) with a partially matching name are queued for
+    -- duplicate review (CustomerDuplicateReviews). Admin-configurable.
+    CustomerDuplicateRadiusMeters REAL NOT NULL DEFAULT 1.0
 );
 
 INSERT OR IGNORE INTO CompanySettings (SettingsID) VALUES (1);
@@ -653,6 +656,20 @@ CREATE TABLE IF NOT EXISTS ARReminderLog (
 );
 
 -- Free-text follow-up notes a collector leaves against an AR invoice/customer.
+CREATE TABLE IF NOT EXISTS CustomerDuplicateReviews (
+    ReviewID            INTEGER PRIMARY KEY AUTOINCREMENT,
+    CustomerID          INTEGER NOT NULL,     -- the customer whose sale location triggered the match
+    MatchedCustomerID   INTEGER NOT NULL,
+    SaleID              INTEGER,
+    DistanceMeters      REAL,
+    MatchedTerm         TEXT,
+    Status              TEXT NOT NULL DEFAULT 'pending',   -- pending / merged / dismissed
+    CreatedAt           TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (CustomerID) REFERENCES Customers(CustomerID),
+    FOREIGN KEY (MatchedCustomerID) REFERENCES Customers(CustomerID)
+);
+CREATE INDEX IF NOT EXISTS idx_custdupreview_status ON CustomerDuplicateReviews(Status);
+
 CREATE TABLE IF NOT EXISTS ARReminderNotes (
     NoteID              INTEGER PRIMARY KEY AUTOINCREMENT,
     CustomerID          INTEGER NOT NULL,

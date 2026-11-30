@@ -2,6 +2,7 @@
 import bulk_import
 import db
 import os
+from core import customer_dupes
 from core.auth import admin_required, get_current_user
 from core.helpers import INDIAN_STATES, STATE_NAME_BY_CODE, _pdf_data_table, format_date_dmy, get_company_settings, get_custom_attachments, get_custom_field_defs, get_custom_values, get_customer_due_info, get_effective_columns, next_customer_account_number, save_custom_fields, today_str
 from flask import flash, jsonify, redirect, render_template, request, url_for
@@ -122,6 +123,55 @@ def customers_merge_duplicates():
     duplicate_groups = [g for g in groups.values() if len(g) > 1]
     duplicate_groups.sort(key=lambda g: g[0]["CustomerName"].lower())
     return render_template("customers_merge_duplicates.html", duplicate_groups=duplicate_groups)
+
+
+@bp.route("/customers/duplicate-reviews")
+@admin_required
+def customer_duplicate_reviews():
+    rows = db.query("""SELECT r.*, a.CustomerName AS NameA, b.CustomerName AS NameB
+                     FROM CustomerDuplicateReviews r
+                     JOIN Customers a ON a.CustomerID = r.CustomerID
+                     JOIN Customers b ON b.CustomerID = r.MatchedCustomerID
+                     WHERE r.Status='pending' ORDER BY r.CreatedAt DESC, r.ReviewID DESC""")
+    return render_template("customer_duplicate_reviews.html", reviews=rows)
+
+
+@bp.route("/customers/duplicate-reviews/<int:review_id>")
+@admin_required
+def customer_duplicate_review(review_id):
+    review = db.query("SELECT * FROM CustomerDuplicateReviews WHERE ReviewID=?", (review_id,), one=True)
+    if not review:
+        flash("Review not found.", "error")
+        return redirect(url_for("customer_duplicate_reviews"))
+    sides = []
+    for cid in (review["CustomerID"], review["MatchedCustomerID"]):
+        cust = db.query("SELECT * FROM Customers WHERE CustomerID=?", (cid,), one=True)
+        sides.append({"c": cust, **customer_dupes.customer_stats(cid)})
+    return render_template("customer_duplicate_review.html", review=review, sides=sides)
+
+
+@bp.route("/customers/duplicate-reviews/<int:review_id>/merge", methods=["POST"])
+@admin_required
+def customer_duplicate_merge(review_id):
+    review = db.query("SELECT * FROM CustomerDuplicateReviews WHERE ReviewID=? AND Status='pending'",
+                      (review_id,), one=True)
+    survivor_id = request.form.get("survivor_id", type=int)
+    if not review or survivor_id not in (review["CustomerID"], review["MatchedCustomerID"]):
+        flash("That review is no longer pending, or the surviving customer is invalid.", "error")
+        return redirect(url_for("customer_duplicate_reviews"))
+    duplicate_id = review["MatchedCustomerID"] if survivor_id == review["CustomerID"] else review["CustomerID"]
+    customer_dupes.merge_customers(survivor_id, duplicate_id, review_id)
+    flash("Customers merged. All sales, payments and reminders now belong to the surviving customer.", "success")
+    return redirect(url_for("customer_duplicate_reviews"))
+
+
+@bp.route("/customers/duplicate-reviews/<int:review_id>/dismiss", methods=["POST"])
+@admin_required
+def customer_duplicate_dismiss(review_id):
+    db.execute("UPDATE CustomerDuplicateReviews SET Status='dismissed' WHERE ReviewID=? AND Status='pending'",
+               (review_id,))
+    flash("Marked as not a duplicate.", "success")
+    return redirect(url_for("customer_duplicate_reviews"))
 
 
 def customer_parent_candidates(exclude_cid=None):

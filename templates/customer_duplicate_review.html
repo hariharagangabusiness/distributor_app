@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Review Duplicate{% endblock %}
+{% block page_title %}Review Duplicate Customers{% endblock %}
+{% block content %}
+<p class="text-muted">{{ '%.2f'|format(review.DistanceMeters or 0) }} m apart · matched on “{{ review.MatchedTerm }}” · status: {{ review.Status }}</p>
+<div class="row g-3">
+  {% for s in sides %}
+  <div class="col-md-6">
+    <div class="card h-100">
+      <div class="card-header">{{ s.c.CustomerName }}{% if not s.c.Active %} <span class="badge text-bg-secondary">Inactive</span>{% endif %}</div>
+      <div class="card-body">
+        <dl class="row mb-3">
+          <dt class="col-5">Account #</dt><dd class="col-7">{{ s.c.AccountNumber or '-' }}</dd>
+          <dt class="col-5">Phone</dt><dd class="col-7">{{ s.c.Phone or '-' }}</dd>
+          <dt class="col-5">Address</dt><dd class="col-7">{{ s.c.Address or '-' }}</dd>
+          <dt class="col-5">Coordinates</dt><dd class="col-7">{% if s.c.Latitude is not none %}{{ s.c.Latitude }}, {{ s.c.Longitude }}{% else %}-{% endif %}</dd>
+          <dt class="col-5">Distance</dt><dd class="col-7">{{ '%.2f'|format(review.DistanceMeters or 0) }} m</dd>
+          <dt class="col-5">Sales</dt><dd class="col-7">{{ s.sale_count }} · {{ s.total_sales|inr(2) }}</dd>
+          <dt class="col-5">Balance due</dt><dd class="col-7 text-danger fw-bold">{{ s.balance_due|inr(2) }}</dd>
+        </dl>
+        {% if review.Status == 'pending' %}
+        <form method="post" action="{{ url_for('customer_duplicate_merge', review_id=review.ReviewID) }}"
+              onsubmit="return confirm('Keep this customer and merge the other into it?');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="survivor_id" value="{{ s.c.CustomerID }}">
+          <button class="btn btn-brand w-100">Keep this one &amp; merge</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% if review.Status == 'pending' %}
+<form method="post" action="{{ url_for('customer_duplicate_dismiss', review_id=review.ReviewID) }}" class="mt-3">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button class="btn btn-outline-secondary">Not a duplicate - dismiss</button>
+  <a href="{{ url_for('customer_duplicate_reviews') }}" class="btn btn-link">Back</a>
+</form>
+{% endif %}
+{% endblock %}
