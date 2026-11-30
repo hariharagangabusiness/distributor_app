@@ -1,6 +1,7 @@
 """admin routes."""
 import calendar
 import db
+from core import customer_dupes
 import gst_reminders
 import math
 import mimetypes
@@ -1206,6 +1207,16 @@ def api_stock_returns_detail(employee_id):
 # ---------------------------------------------------------------------
 
 
+def _duplicate_radius_for_save(f):
+    """Only an Admin can change the duplicate-detection radius; everyone else's save (and any
+    missing/invalid/non-positive value) keeps the current setting, defaulting to 1.0 m."""
+    user = get_current_user()
+    current = customer_dupes.get_radius_meters()
+    if not user or user["Role"] != "Admin" or not f.get("customer_duplicate_radius_meters"):
+        return current
+    return customer_dupes.parse_radius(f.get("customer_duplicate_radius_meters"), current)
+
+
 @bp.route("/settings", methods=["GET", "POST"])
 def settings_form():
     if request.method == "POST":
@@ -1217,7 +1228,7 @@ def settings_form():
                     SmtpHost=?, SmtpPort=?, SmtpUsername=?, SmtpPassword=?, SmtpFromEmail=?, SmtpUseTLS=?,
                     CreditControlMode=?, CreditBlockDays=?, LocationTrackingWorkingDays=?, LocationConsentText=?,
                     LocationPingIntervalMinutes=?, VisitGeofenceRadiusMeters=?, ARReminderOverdueDays=?,
-                    ARReminderDailyAfterDays=?
+                    ARReminderDailyAfterDays=?, CustomerDuplicateRadiusMeters=?
                     WHERE SettingsID=1""",
                    (f["company_name"], f["gstin"], f["pan"], f["address"], f["city"],
                     STATE_NAME_BY_CODE.get(f.get("state_code", ""), ""), f.get("state_code", ""), f["pincode"],
@@ -1239,7 +1250,8 @@ def settings_form():
                     min(max(int(f.get("location_ping_interval_minutes") or 30), 1), 720),
                     min(max(int(f.get("visit_geofence_radius_meters") or 200), 10), 5000),
                     min(max(int(f.get("ar_reminder_overdue_days") or 7), 1), 365),
-                    min(max(int(f.get("ar_reminder_daily_after_days") or 14), 1), 365)))
+                    min(max(int(f.get("ar_reminder_daily_after_days") or 14), 1), 365),
+                    _duplicate_radius_for_save(f)))
         flash("Company settings saved. These details now appear on every GST invoice.", "success")
         return redirect(url_for("settings_form"))
     company = get_company_settings()

@@ -2,10 +2,12 @@
 import bulk_import
 import db
 import os
+from core import customer_dupes
 from core.auth import admin_required, get_current_user
 from core.helpers import locked_issue_for_sale, locked_sale_message, INDIAN_STATES, MONTH_NAMES, STATE_NAME_BY_CODE, SaleStockIssueLockedError, UPLOAD_ROOT, _now_ist, amount_in_words, build_target_view, create_sale, custom_field_attachment_module, get_attachments, get_company_settings, get_custom_attachments, get_custom_field_defs, get_custom_values, get_customer_due_info, get_effective_columns, get_effective_form_fields, get_products_with_stock, get_target_buckets, log_stock_issue_change, next_customer_account_number, pct, reverse_sale_stock_issue_links, sale_balance_due, sale_due_amount, save_custom_fields, target_days_elapsed, target_month_bounds, today_str, unlinked_sale_rows
 from datetime import date, datetime, timedelta
 from flask import flash, redirect, render_template, request, url_for
+from markupsafe import Markup, escape
 
 
 
@@ -396,6 +398,7 @@ def sale_form():
             auto_create_issue=bool(locked_employee_id))
         save_custom_fields("Sale", sale_id, f)
         log_sale_location(sale_id, get_current_user(), f.get("sale_lat"), f.get("sale_lng"), f.get("sale_accuracy"))
+        flag_duplicate_customers(sale_id, f)
         flash(sale_stock_issue_credit_message(sale_id), "success")
         # Show a "Saved! Invoice #X" popup for every save (Admin/Office/Sales rep alike),
         # then default straight to the 58mm thermal receipt on OK - see
@@ -504,6 +507,7 @@ def sale_edit(sid):
             return redirect(url_for("sale_edit", sid=sid))
         save_custom_fields("Sale", sid, f)
         log_sale_location(sid, get_current_user(), f.get("sale_lat"), f.get("sale_lng"), f.get("sale_accuracy"))
+        flag_duplicate_customers(sid, f)
         credit_note = sale_stock_issue_credit_message(sid, plain=True)
         flash(f"Sale {existing['InvoiceNumber']} updated." + (f" {credit_note}" if credit_note else ""), "success")
         return redirect(url_for("sale_view", sid=sid))
@@ -1006,6 +1010,27 @@ def sale_upi_qr(sid):
     png = build_upi_qr_png(company["UpiId"], company["CompanyName"], balance_due or None,
                             f"Invoice {sale['InvoiceNumber']}")
     return Response(png, mimetype="image/png", headers={"Cache-Control": "no-store"})
+
+
+def flag_duplicate_customers(sale_id, f):
+    """Best-effort: stamps the sale's GPS on its customer and flashes a prompt linking to the
+    duplicate review screen if a nearby, similarly-named customer turned up. Never blocks a save."""
+    try:
+        sale = db.query("SELECT CustomerID FROM Sales WHERE SaleID=?", (sale_id,), one=True)
+        if not sale:
+            return
+        reviews = customer_dupes.capture_customer_location(
+            sale["CustomerID"], sale_id, f.get("sale_lat"), f.get("sale_lng"))
+        if reviews:
+            user = get_current_user()
+            msg = f"Possible duplicate customer: {len(reviews)} nearby customer(s) with a similar name. "
+            if user and user["Role"] == "Admin":
+                flash(Markup(escape(msg) + Markup('<a href="%s" class="alert-link">Review and merge</a>') %
+                             url_for("customer_duplicate_reviews")), "warning")
+            else:
+                flash(msg + "Ask an Admin to review them.", "warning")
+    except Exception:  # noqa: BLE001 - must never block the sale that was just saved
+        pass
 
 
 def log_sale_location(sale_id, user, lat_raw, lng_raw, accuracy_raw):
