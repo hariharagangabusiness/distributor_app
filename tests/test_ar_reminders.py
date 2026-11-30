@@ -90,6 +90,12 @@ class ARReminderLogTests(DBTestCase):
         self.assertEqual([n["Note"] for n in data["notes"]], ["Called, no answer", "Promised Friday"])
         self.assertTrue(data["notes"][0]["CreatedByUsername"])
 
+    def test_notes_modal_is_rendered_on_every_tab(self):
+        client = self.make_admin_client()
+        for view in ("invoices", "summary"):
+            html = client.get(f"/reports/accounts-receivable?view={view}").data.decode()
+            self.assertEqual(html.count('id="ar-notes-modal"'), 1, view)
+
     def test_blank_note_is_rejected(self):
         client = self.make_admin_client()
         resp = client.post("/reports/accounts-receivable/notes",
