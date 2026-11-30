@@ -80,6 +80,43 @@ class ARReminderLogTests(DBTestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(db.query("SELECT COUNT(*) c FROM ARReminderLog", one=True)["c"], 0)
 
+    def test_notes_can_be_added_and_fetched_chronologically_with_attribution(self):
+        client = self.make_admin_client()
+        for text in ("Called, no answer", "Promised Friday"):
+            resp = client.post("/reports/accounts-receivable/notes",
+                               data={"customer_id": str(self.cust), "sale_id": str(self.sale_id), "note": text})
+            self.assertEqual(resp.get_json(), {"ok": True})
+        data = client.get(f"/reports/accounts-receivable/notes?customer_id={self.cust}&sale_id={self.sale_id}").get_json()
+        self.assertEqual([n["Note"] for n in data["notes"]], ["Called, no answer", "Promised Friday"])
+        self.assertTrue(data["notes"][0]["CreatedByUsername"])
+
+    def test_blank_note_is_rejected(self):
+        client = self.make_admin_client()
+        resp = client.post("/reports/accounts-receivable/notes",
+                           data={"customer_id": str(self.cust), "note": "   "})
+        self.assertEqual(resp.status_code, 400)
+
+    def test_whatsapp_click_increments_contact_count_and_next_message_says_follow_up(self):
+        client = self.make_admin_client()
+        data = {"customer_id": str(self.cust), "sale_id": str(self.sale_id), "channel": "WhatsApp"}
+        client.post("/reports/accounts-receivable/remind", data=data)
+        client.post("/reports/accounts-receivable/remind", data=data)
+        got = client.get(f"/reports/accounts-receivable/notes?customer_id={self.cust}&sale_id={self.sale_id}").get_json()
+        self.assertEqual(got["contact_attempts"], 2)
+        html = client.get("/reports/accounts-receivable?view=invoices").data.decode()
+        self.assertIn("Follow-up%20%233", html)
+
+    def test_message_includes_transaction_history(self):
+        db.execute("UPDATE Sales SET AmountReceived=300 WHERE SaleID=?", (self.sale_id,))
+        db.execute("""INSERT INTO SalePayments (SaleID, PaymentDate, Amount, PaymentMethod)
+                    VALUES (?,?,?,?)""", (self.sale_id, date.today().isoformat(), 300, "UPI"))
+        msg = appmod._ar_reminder_message(
+            "X", 700, "INV-REM-1", 20, followup_no=1,
+            history=appmod._ar_history_summary(1000, 300, appmod._ar_payment_history([self.sale_id])[self.sale_id]))
+        self.assertIn("Follow-up #1", msg)
+        self.assertIn("received so far", msg)
+        self.assertIn("(UPI)", msg)
+
 
 class ARReminderDueFlagTests(DBTestCase):
     def make_sale(self, customer_id, taxable, received, invoice, sale_date):

@@ -797,7 +797,35 @@ def _ar_phone_e164(phone):
     return digits if 10 <= len(digits) <= 15 else None
 
 
-def _ar_reminder_message(customer_name, due_amount, invoice_number=None, age_days=None):
+def _ar_payment_history(sale_ids, limit=3):
+    """Most recent `limit` payments per sale: {SaleID: [(date, amount, method), ...]}, newest
+    first. Only SalePayments rows - a lump-sum AmountReceived with no per-payment rows has no
+    dated history to show (see customers._build_customer_ledger for how the ledger handles it)."""
+    if not sale_ids:
+        return {}
+    ph = ",".join("?" * len(sale_ids))
+    out = {}
+    for p in db.query(f"""SELECT SaleID, PaymentDate, Amount, PaymentMethod FROM SalePayments
+                        WHERE SaleID IN ({ph}) ORDER BY PaymentDate DESC, PaymentID DESC""", tuple(sale_ids)):
+        lst = out.setdefault(p["SaleID"], [])
+        if len(lst) < limit:
+            lst.append((p["PaymentDate"], p["Amount"], p["PaymentMethod"]))
+    return out
+
+
+def _ar_history_summary(taxable, received, payments):
+    """One-line-per-fact transaction summary for a reminder message."""
+    lines = [f"Invoice value ₹{indian_number_format(taxable)}, received so far ₹{indian_number_format(received)}."]
+    if payments:
+        bits = [f"{format_date_dmy(d)} ₹{indian_number_format(a)}" + (f" ({m})" if m else "") for d, a, m in payments]
+        lines.append("Recent payments: " + "; ".join(bits) + ".")
+    else:
+        lines.append("No payments recorded against this invoice yet.")
+    return " ".join(lines)
+
+
+def _ar_reminder_message(customer_name, due_amount, invoice_number=None, age_days=None,
+                         followup_no=None, history=None):
     company_name = get_company_settings()["CompanyName"] or "us"
     amount = indian_number_format(due_amount)
     if invoice_number:
@@ -805,8 +833,10 @@ def _ar_reminder_message(customer_name, due_amount, invoice_number=None, age_day
         due_note = f"against Invoice No. {invoice_number}{age_note}"
     else:
         due_note = "on your account with us"
-    return (f"This is a reminder from {company_name} that an outstanding balance of ₹{amount} remains due "
-            f"{due_note}.\n\n"
+    prefix = f"Follow-up #{followup_no}: " if followup_no else ""
+    history_note = f"{history}\n\n" if history else ""
+    return (f"{prefix}This is a reminder from {company_name} that an outstanding balance of ₹{amount} remains due "
+            f"{due_note}.\n\n{history_note}"
             "We kindly request you to arrange for the settlement at your earliest convenience. Our bank "
             "account details and UPI QR code are provided on the invoice for easy payment. If you have "
             "already processed this payment, please disregard this message and share the transaction "
@@ -840,6 +870,11 @@ def get_ar_reminder_flags(invoice_rows, customer_summary):
     last_reminded = {r["SaleID"]: r["LastSentAt"] for r in db.query(
         "SELECT SaleID, MAX(SentAt) AS LastSentAt FROM ARReminderLog WHERE SaleID IS NOT NULL GROUP BY SaleID")}
 
+    # Prior contact attempts per invoice (this click will be the next one), and recent payments.
+    attempts = {r["SaleID"]: r["n"] for r in db.query(
+        "SELECT SaleID, COUNT(*) AS n FROM ARReminderLog WHERE SaleID IS NOT NULL GROUP BY SaleID")}
+    pay_hist = _ar_payment_history([r["SaleID"] for r in invoice_rows])
+
     customer_due = {}
     for r in invoice_rows:
         r["TelLink"] = _ar_phone_e164(r["Phone"])
@@ -849,16 +884,28 @@ def get_ar_reminder_flags(invoice_rows, customer_summary):
         else:
             due = r["AgeDays"] >= threshold and (last_sent is None or last_sent < cutoff)
         r["ReminderDue"] = due
-        r["ReminderMessage"] = _ar_reminder_message(r["CustomerName"], r["Due"], r["InvoiceNumber"], r["AgeDays"])
+        r["ContactAttempts"] = attempts.get(r["SaleID"], 0)
+        r["ReminderMessage"] = _ar_reminder_message(
+            r["CustomerName"], r["Due"], r["InvoiceNumber"], r["AgeDays"],
+            followup_no=r["ContactAttempts"] + 1,
+            history=_ar_history_summary(r["TaxableAmount"], r["AmountReceived"], pay_hist.get(r["SaleID"])))
         if due:
             customer_due[r["CustomerID"]] = True
         else:
             customer_due.setdefault(r["CustomerID"], False)
 
+    # An account-level click logs one row per invoice in a single transaction, so a customer's
+    # attempt count is its busiest invoice's count, not the sum across invoices.
+    customer_attempts = {}
+    for r in invoice_rows:
+        customer_attempts[r["CustomerID"]] = max(customer_attempts.get(r["CustomerID"], 0), r["ContactAttempts"])
+
     for c in customer_summary:
         c["TelLink"] = _ar_phone_e164(c["Phone"])
         c["ReminderDue"] = customer_due.get(c["CustomerID"], False)
-        c["ReminderMessage"] = _ar_reminder_message(c["CustomerName"], c["due"])
+        c["ContactAttempts"] = customer_attempts.get(c["CustomerID"], 0)
+        c["ReminderMessage"] = _ar_reminder_message(c["CustomerName"], c["due"],
+                                                    followup_no=c["ContactAttempts"] + 1)
 
     return threshold
 
@@ -894,6 +941,49 @@ def ar_remind():
                         VALUES (?,?,?,?,?)""",
                        (customer_id, sid, channel, user["UserID"] if user else None,
                         user["Username"] if user else None))
+    return jsonify({"ok": True})
+
+
+@bp.route("/reports/accounts-receivable/notes", methods=["GET"])
+def ar_notes_list():
+    """Chronological notes, contact-attempt count and recent payment history for one invoice
+    (sale_id) or a whole account (customer_id only)."""
+    customer_id = request.args.get("customer_id", type=int)
+    sale_id = request.args.get("sale_id", type=int)
+    if not customer_id:
+        return jsonify({"ok": False}), 400
+    if sale_id:
+        where, args = "SaleID=?", (sale_id,)
+    else:
+        where, args = "CustomerID=?", (customer_id,)
+    notes = [dict(n) for n in db.query(
+        f"""SELECT NoteID, SaleID, Note, CreatedByUsername, CreatedAt FROM ARReminderNotes
+            WHERE {where} ORDER BY CreatedAt, NoteID""", args)]
+    contacts = db.query(
+        f"SELECT COUNT(*) AS n FROM ARReminderLog WHERE {where}", args, one=True)["n"]
+    if not sale_id:  # one account-level click logs a row per invoice - count busiest invoice
+        row = db.query("""SELECT MAX(n) AS n FROM (SELECT COUNT(*) AS n FROM ARReminderLog
+                          WHERE CustomerID=? AND SaleID IS NOT NULL GROUP BY SaleID)""", (customer_id,), one=True)
+        contacts = row["n"] or 0
+    history = []
+    if sale_id:
+        for d, a, m in _ar_payment_history([sale_id], limit=10).get(sale_id, []):
+            history.append({"date": format_date_dmy(d), "amount": a, "method": m})
+    return jsonify({"ok": True, "notes": notes, "contact_attempts": contacts, "payments": history})
+
+
+@bp.route("/reports/accounts-receivable/notes", methods=["POST"])
+def ar_notes_add():
+    user = get_current_user()
+    customer_id = request.form.get("customer_id", type=int)
+    sale_id = request.form.get("sale_id", type=int)
+    note = (request.form.get("note") or "").strip()
+    if not customer_id or not note:
+        return jsonify({"ok": False}), 400
+    db.execute("""INSERT INTO ARReminderNotes (CustomerID, SaleID, Note, CreatedByUserID, CreatedByUsername)
+                VALUES (?,?,?,?,?)""",
+               (customer_id, sale_id, note[:1000], user["UserID"] if user else None,
+                user["Username"] if user else None))
     return jsonify({"ok": True})
 
 

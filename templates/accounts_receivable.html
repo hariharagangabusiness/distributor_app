@@ -59,8 +59,11 @@
         <td data-label="Received">{{ (c.received)|inr(2) }}</td>
         <td data-label="Due" class="text-danger fw-bold">{{ (c.due)|inr(2) }}</td>
         <td data-label="Oldest Due Since">{{ c.oldest_due_date|dmy if c.oldest_due_date else '-' }}
-          {% if c.ReminderDue %}<div class="badge text-bg-danger">Reminder due</div>{% endif %}</td>
+          {% if c.ReminderDue %}<div class="badge text-bg-danger">Reminder due</div>{% endif %}
+          {% if c.ContactAttempts %}<div class="badge text-bg-secondary">{{ c.ContactAttempts }} contact{{ '' if c.ContactAttempts == 1 else 's' }}</div>{% endif %}</td>
         <td>
+          <button type="button" class="btn btn-sm btn-outline-secondary mobile-btn-full js-ar-notes"
+                  data-customer-id="{{ c.CustomerID }}" data-title="{{ c.CustomerName }}" title="Notes &amp; history"><i class="bi bi-journal-text"></i></button>
           {% if c.TelLink %}
           <a href="tel:+{{ c.TelLink }}" class="btn btn-sm btn-outline-brand mobile-btn-full js-ar-remind"
              data-customer-id="{{ c.CustomerID }}" data-channel="Call" title="Call {{ c.CustomerName }}"><i class="bi bi-telephone"></i></a>
@@ -146,7 +149,8 @@
         <td data-label="Sale Date">{{ r.SaleDate|dmy }}</td>
         <td data-label="Due Date">{{ r.PaymentDueDate|dmy if r.PaymentDueDate else '-' }}</td>
         <td data-label="Age (days)" class="{% if r.AgeDays > 90 %}text-danger fw-bold{% elif r.AgeDays > 30 %}text-warning{% endif %}">{{ r.AgeDays }}
-          {% if r.ReminderDue %}<div class="badge text-bg-danger">Reminder due</div>{% endif %}</td>
+          {% if r.ReminderDue %}<div class="badge text-bg-danger">Reminder due</div>{% endif %}
+          {% if r.ContactAttempts %}<div class="badge text-bg-secondary" title="Times this invoice has been contacted">{{ r.ContactAttempts }} contact{{ '' if r.ContactAttempts == 1 else 's' }}</div>{% endif %}</td>
         <td data-label="Status"><span class="badge {% if r.PaymentStatus=='Partial' %}text-bg-warning{% else %}text-bg-danger{% endif %}">{{ r.PaymentStatus }}</span></td>
         <td data-label="Taxable Value">{{ (r.TaxableAmount)|inr(2) }}</td>
         <td data-label="Total (incl. GST)">{{ (r.TotalAmount)|inr(2) }}</td>
@@ -155,6 +159,8 @@
         <td>
           <a href="{{ url_for('sale_view', sid=r.SaleID) }}" class="btn btn-sm btn-outline-secondary mobile-btn-full">View</a>
           <button type="button" class="btn btn-sm btn-brand mobile-btn-full" data-bs-toggle="collapse" data-bs-target="#pay-{{ r.SaleID }}">Record Payment</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary mobile-btn-full js-ar-notes"
+                  data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-title="{{ r.CustomerName }} — {{ r.InvoiceNumber }}" title="Notes &amp; history"><i class="bi bi-journal-text"></i></button>
           {% if r.TelLink %}
           <a href="tel:+{{ r.TelLink }}" class="btn btn-sm btn-outline-brand mobile-btn-full js-ar-remind"
              data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="Call" title="Call {{ r.CustomerName }}"><i class="bi bi-telephone"></i></a>
@@ -186,6 +192,25 @@
       {% else %}<tr><td colspan="13" class="text-center text-muted py-4">{% if q %}No matches for your search.{% else %}No unpaid or partially-paid invoices.{% endif %}</td></tr>{% endfor %}
     </tbody>
   </table>
+  </div>
+</div>
+<div class="modal fade" id="ar-notes-modal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="ar-notes-title">Notes</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="mb-2"><span class="badge text-bg-secondary" id="ar-notes-count"></span></div>
+        <div id="ar-notes-payments" class="small text-muted mb-2"></div>
+        <ul id="ar-notes-list" class="list-unstyled small mb-3"></ul>
+        <div class="input-group">
+          <input type="text" id="ar-notes-input" class="form-control" maxlength="1000" placeholder="Add a note (e.g. promised to pay Friday)">
+          <button type="button" class="btn btn-brand" id="ar-notes-save">Add</button>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
 <div class="modal fade" id="ar-bulk-modal" tabindex="-1" aria-hidden="true">
@@ -428,6 +453,47 @@
     // direct child of <body>), leaving every button underneath it unclickable.
     if (modalEl.parentElement !== document.body) document.body.appendChild(modalEl);
     new bootstrap.Modal(modalEl).show();
+  });
+})();
+(function () {
+  var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  var modalEl = document.getElementById('ar-notes-modal');
+  if (!modalEl) return;
+  var cur = null;
+  function esc(t) { var d = document.createElement('div'); d.textContent = t == null ? '' : t; return d.innerHTML; }
+  function params() {
+    var q = new URLSearchParams({ customer_id: cur.customerId });
+    if (cur.saleId) q.set('sale_id', cur.saleId);
+    return q;
+  }
+  function load() {
+    fetch('{{ url_for("ar_notes_list") }}?' + params().toString()).then(function (r) { return r.json(); }).then(function (d) {
+      document.getElementById('ar-notes-count').textContent = d.contact_attempts + ' contact attempt(s) so far';
+      document.getElementById('ar-notes-payments').innerHTML = (d.payments || []).length
+        ? 'Payments: ' + d.payments.map(function (p) { return esc(p.date) + ' ₹' + esc(p.amount) + (p.method ? ' (' + esc(p.method) + ')' : ''); }).join('; ')
+        : (cur.saleId ? 'No payments recorded yet.' : '');
+      document.getElementById('ar-notes-list').innerHTML = d.notes.length ? d.notes.map(function (n) {
+        return '<li class="mb-1"><span class="text-muted">' + esc(n.CreatedAt) + ' · ' + esc(n.CreatedByUsername || '-') + '</span><br>' + esc(n.Note) + '</li>';
+      }).join('') : '<li class="text-muted">No notes yet.</li>';
+    });
+  }
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest('.js-ar-notes');
+    if (!el) return;
+    cur = { customerId: el.dataset.customerId, saleId: el.dataset.saleId };
+    document.getElementById('ar-notes-title').textContent = el.dataset.title;
+    load();
+    bootstrap.Modal.getOrCreateInstance(modalEl).show();
+  });
+  document.getElementById('ar-notes-save').addEventListener('click', function () {
+    var input = document.getElementById('ar-notes-input');
+    if (!cur || !input.value.trim()) return;
+    var body = params(); body.set('note', input.value.trim());
+    fetch('{{ url_for("ar_notes_add") }}', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/x-www-form-urlencoded' }, csrfMeta ? { 'X-CSRFToken': csrfMeta.content } : {}),
+      body: body.toString(),
+    }).then(function () { input.value = ''; load(); });
   });
 })();
 </script>
