@@ -1,4 +1,4 @@
-"""Duplicate-customer detection (nearby GPS + partial name match) and safe merge.
+"""Duplicate-customer detection (nearby GPS + partial name match, or same phone) and safe merge.
 
 A sale saved with GPS coordinates stamps those coordinates on its Customer. Every other
 active customer with stored coordinates within CompanySettings.CustomerDuplicateRadiusMeters
@@ -59,42 +59,64 @@ def _shared_term(a, b):
     return a_n if a_n in b_n else b_n
 
 
+def normalize_phone(raw):
+    """Core 10-digit number (spaces/dashes/+91/leading 0 stripped), or None if blank/invalid."""
+    d = re.sub(r"\D", "", raw or "")
+    if len(d) == 12 and d.startswith("91"):
+        d = d[2:]
+    elif len(d) == 11 and d.startswith("0"):
+        d = d[1:]
+    return d if len(d) == 10 else None
+
+
 def capture_customer_location(customer_id, sale_id, lat_raw, lng_raw):
-    """Stores the sale's coordinates on the customer, then queues duplicate reviews.
-    Returns the list of new/existing pending ReviewIDs it flagged. Never raises on bad input."""
-    try:
-        lat, lng = float(lat_raw), float(lng_raw)
-    except (TypeError, ValueError):
-        return []
-    if not (-90 <= lat <= 90 and -180 <= lng <= 180) or (lat == 0 and lng == 0):
-        return []
-    me = db.query("SELECT CustomerID, CustomerName, IsUnassignedBucket FROM Customers WHERE CustomerID=?",
-                  (customer_id,), one=True)
+    """Queues duplicate reviews for a customer: (a) stored GPS within the radius AND a partially
+    matching name, or (b) the same normalized phone number (works without GPS). A valid sale
+    location is first stamped on the customer. Returns the flagged pending ReviewIDs; never raises
+    on bad input."""
+    me = db.query("SELECT CustomerID, CustomerName, Phone, Latitude, Longitude, IsUnassignedBucket FROM Customers "
+                  "WHERE CustomerID=?", (customer_id,), one=True)
     if not me or me["IsUnassignedBucket"]:
         return []
-    db.execute("UPDATE Customers SET Latitude=?, Longitude=? WHERE CustomerID=?", (lat, lng, customer_id))
+    lat, lng = me["Latitude"], me["Longitude"]
+    try:
+        new_lat, new_lng = float(lat_raw), float(lng_raw)
+        if -90 <= new_lat <= 90 and -180 <= new_lng <= 180 and not (new_lat == 0 and new_lng == 0):
+            lat, lng = new_lat, new_lng
+            db.execute("UPDATE Customers SET Latitude=?, Longitude=? WHERE CustomerID=?", (lat, lng, customer_id))
+    except (TypeError, ValueError):
+        pass
 
     radius = get_radius_meters()
+    my_phone = normalize_phone(me["Phone"])
     review_ids = []
-    others = db.query("""SELECT CustomerID, CustomerName, Latitude, Longitude FROM Customers
-                       WHERE Active=1 AND IsUnassignedBucket=0 AND CustomerID<>?
-                         AND Latitude IS NOT NULL AND Longitude IS NOT NULL""", (customer_id,))
+    others = db.query("""SELECT CustomerID, CustomerName, Phone, Latitude, Longitude FROM Customers
+                       WHERE Active=1 AND IsUnassignedBucket=0 AND CustomerID<>?""", (customer_id,))
     for o in others:
-        dist = haversine_meters(lat, lng, o["Latitude"], o["Longitude"])
-        if dist > radius or not names_partially_match(me["CustomerName"], o["CustomerName"]):
+        dist, term, reasons = None, None, []
+        if lat is not None and lng is not None and o["Latitude"] is not None and o["Longitude"] is not None:
+            d = haversine_meters(lat, lng, o["Latitude"], o["Longitude"])
+            if d <= radius and names_partially_match(me["CustomerName"], o["CustomerName"]):
+                dist, term = d, _shared_term(me["CustomerName"], o["CustomerName"])
+                reasons.append("location_name")
+        if my_phone and my_phone == normalize_phone(o["Phone"]):
+            reasons.insert(0, "phone")
+            term = term or my_phone
+        if not reasons:
             continue
-        term = _shared_term(me["CustomerName"], o["CustomerName"])
+        reason = "+".join(reasons)
         existing = db.query("""SELECT ReviewID FROM CustomerDuplicateReviews WHERE Status='pending' AND
                              ((CustomerID=? AND MatchedCustomerID=?) OR (CustomerID=? AND MatchedCustomerID=?))""",
                             (customer_id, o["CustomerID"], o["CustomerID"], customer_id), one=True)
         if existing:
-            db.execute("UPDATE CustomerDuplicateReviews SET DistanceMeters=?, MatchedTerm=?, SaleID=? WHERE ReviewID=?",
-                       (dist, term, sale_id, existing["ReviewID"]))
+            db.execute("""UPDATE CustomerDuplicateReviews SET DistanceMeters=?, MatchedTerm=?, MatchReason=?,
+                       SaleID=COALESCE(?, SaleID) WHERE ReviewID=?""", (dist, term, reason, sale_id, existing["ReviewID"]))
             review_ids.append(existing["ReviewID"])
         else:
             review_ids.append(db.execute(
-                """INSERT INTO CustomerDuplicateReviews (CustomerID, MatchedCustomerID, SaleID, DistanceMeters, MatchedTerm)
-                   VALUES (?,?,?,?,?)""", (customer_id, o["CustomerID"], sale_id, dist, term)))
+                """INSERT INTO CustomerDuplicateReviews (CustomerID, MatchedCustomerID, SaleID, DistanceMeters,
+                   MatchedTerm, MatchReason) VALUES (?,?,?,?,?,?)""",
+                (customer_id, o["CustomerID"], sale_id, dist, term, reason)))
     return review_ids
 
 

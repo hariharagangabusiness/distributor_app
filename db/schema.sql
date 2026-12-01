@@ -202,6 +202,8 @@ CREATE TABLE IF NOT EXISTS Employees (
     Designation     TEXT,
     Phone           TEXT,
     JoinDate        TEXT,
+    StartDate       TEXT,    -- ISO YYYY-MM-DD; no pay before it (falls back to JoinDate)
+    LastWorkingDate TEXT,    -- ISO YYYY-MM-DD; no pay after it
     MonthlySalary   REAL NOT NULL DEFAULT 0,
     BankAccount     TEXT,
     Status          TEXT NOT NULL DEFAULT 'Active'
@@ -663,6 +665,7 @@ CREATE TABLE IF NOT EXISTS CustomerDuplicateReviews (
     SaleID              INTEGER,
     DistanceMeters      REAL,
     MatchedTerm         TEXT,
+    MatchReason         TEXT,                 -- location_name / phone / phone+location_name
     Status              TEXT NOT NULL DEFAULT 'pending',   -- pending / merged / dismissed
     CreatedAt           TEXT NOT NULL DEFAULT (datetime('now')),
     FOREIGN KEY (CustomerID) REFERENCES Customers(CustomerID),

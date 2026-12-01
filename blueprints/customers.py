@@ -271,6 +271,12 @@ def customer_form(cid=None):
                         Longitude, AccountNumber)
                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", args + (next_customer_account_number(),))
             save_custom_fields("Customer", new_id, f)
+            cid = new_id
+        try:
+            if customer_dupes.capture_customer_location(cid, None, None, None):
+                flash("Possible duplicate customer found (same phone). An Admin can review it under Duplicate Reviews.", "warning")
+        except Exception:  # noqa: BLE001 - never block a customer save
+            pass
         flash("Customer saved.", "success")
         return redirect(url_for("customers_list"))
     custom_fields = get_custom_field_defs("Customer")
