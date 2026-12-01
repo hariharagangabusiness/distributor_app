@@ -157,3 +157,43 @@ class MergeTests(Base):
         self.client.post(f"/customers/duplicate-reviews/{self.review['ReviewID']}/dismiss")
         self.assertEqual(len(self.pending()), 0)
         self.assertEqual(db.query("SELECT Status FROM CustomerDuplicateReviews", one=True)["Status"], "dismissed")
+
+
+class PhoneMatchTests(Base):
+    def mk(self, name, phone):
+        c = self.make_customer(name)
+        db.execute("UPDATE Customers SET Phone=? WHERE CustomerID=?", (phone, c))
+        return c
+
+    def test_normalize_phone(self):
+        n = customer_dupes.normalize_phone
+        self.assertEqual(n("+91 98765-43210"), "9876543210")
+        self.assertEqual(n("09876543210"), "9876543210")
+        for bad in ("", None, "  ", "12345", "abc"):
+            self.assertIsNone(n(bad))
+
+    def test_same_phone_flags_without_gps(self):
+        self.mk("Alpha Stores", "9876543210")
+        b = self.mk("Zenith Mart", "+91 98765-43210")
+        self.assertEqual(len(customer_dupes.capture_customer_location(b, None, None, None)), 1)
+        row = self.pending()[0]
+        self.assertEqual(row["MatchReason"], "phone")
+        self.assertIsNone(row["DistanceMeters"])
+
+    def test_review_page_shows_phone_reason(self):
+        self.mk("Alpha Stores", "9876543210")
+        b = self.mk("Zenith Mart", "09876543210")
+        customer_dupes.capture_customer_location(b, None, None, None)
+        client = self.make_admin_client()
+        rid = self.pending()[0]["ReviewID"]
+        self.assertIn(b"same phone number", client.get(f"/customers/duplicate-reviews/{rid}").data)
+        self.assertIn(b"Phone match", client.get("/customers/duplicate-reviews").data)
+
+    def test_blank_or_invalid_phones_do_not_match(self):
+        self.mk("Alpha Stores", "")
+        b = self.mk("Zenith Mart", "")
+        self.mk("Other", "12345")
+        c = self.mk("Another", "12345")
+        self.assertEqual(customer_dupes.capture_customer_location(b, None, None, None), [])
+        self.assertEqual(customer_dupes.capture_customer_location(c, None, None, None), [])
+        self.assertEqual(len(self.pending()), 0)

@@ -2,7 +2,11 @@
 {% block title %}Review Duplicate{% endblock %}
 {% block page_title %}Review Duplicate Customers{% endblock %}
 {% block content %}
-<p class="text-muted">{{ '%.2f'|format(review.DistanceMeters or 0) }} m apart · matched on “{{ review.MatchedTerm }}” · status: {{ review.Status }}</p>
+{% set reason = review.MatchReason or 'location_name' %}
+<p class="text-muted"><strong>Why flagged:</strong>
+  {% if 'phone' in reason %}same phone number ({{ review.MatchedTerm if reason == 'phone' else 'matching' }}){% endif %}{% if reason == 'phone+location_name' %}; {% endif %}
+  {% if 'location_name' in reason %}{{ '%.2f'|format(review.DistanceMeters or 0) }} m apart and name matches “{{ review.MatchedTerm }}”{% endif %}
+  · status: {{ review.Status }}</p>
 <div class="row g-3">
   {% for s in sides %}
   <div class="col-md-6">
@@ -14,7 +18,7 @@
           <dt class="col-5">Phone</dt><dd class="col-7">{{ s.c.Phone or '-' }}</dd>
           <dt class="col-5">Address</dt><dd class="col-7">{{ s.c.Address or '-' }}</dd>
           <dt class="col-5">Coordinates</dt><dd class="col-7">{% if s.c.Latitude is not none %}{{ s.c.Latitude }}, {{ s.c.Longitude }}{% else %}-{% endif %}</dd>
-          <dt class="col-5">Distance</dt><dd class="col-7">{{ '%.2f'|format(review.DistanceMeters or 0) }} m</dd>
+          {% if review.DistanceMeters is not none %}<dt class="col-5">Distance</dt><dd class="col-7">{{ '%.2f'|format(review.DistanceMeters) }} m</dd>{% endif %}
           <dt class="col-5">Sales</dt><dd class="col-7">{{ s.sale_count }} · {{ s.total_sales|inr(2) }}</dd>
           <dt class="col-5">Balance due</dt><dd class="col-7 text-danger fw-bold">{{ s.balance_due|inr(2) }}</dd>
         </dl>

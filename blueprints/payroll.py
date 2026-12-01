@@ -124,15 +124,31 @@ def employee_form(eid=None):
     employee = db.query("SELECT * FROM Employees WHERE EmployeeID=?", (eid,), one=True) if eid else None
     if request.method == "POST":
         f = request.form
+        start_date = (f.get("start_date") or "").strip() or None
+        last_date = (f.get("last_working_date") or "").strip() or None
+        if start_date and last_date and last_date < start_date:  # ISO strings sort chronologically
+            flash("Last Working Date can't be before Start Date.", "error")
+            return render_template("employee_form.html", employee={
+                                       "EmployeeName": f["employee_name"], "Designation": f["designation"],
+                                       "Phone": f["phone"], "JoinDate": f.get("join_date"),
+                                       "StartDate": start_date, "LastWorkingDate": last_date,
+                                       "MonthlySalary": f["monthly_salary"], "BankAccount": f["bank_account"],
+                                       "Status": f["status"]},
+                                   cf_record_id=eid, custom_attachments=get_custom_attachments("Employee", eid),
+                                   custom_fields=get_custom_field_defs("Employee"),
+                                   custom_values=get_custom_values("Employee", eid) if eid else {},
+                                   att_module="Employee", att_record_id=eid,
+                                   attachments=get_attachments("Employee", eid) if eid else [])
         args = (f["employee_name"], f["designation"], f["phone"], f.get("join_date") or None,
-                float(f["monthly_salary"] or 0), f["bank_account"], f["status"])
+                float(f["monthly_salary"] or 0), f["bank_account"], f["status"], start_date, last_date)
         if eid:
             db.execute("""UPDATE Employees SET EmployeeName=?, Designation=?, Phone=?, JoinDate=?,
-                        MonthlySalary=?, BankAccount=?, Status=? WHERE EmployeeID=?""", args + (eid,))
+                        MonthlySalary=?, BankAccount=?, Status=?, StartDate=?, LastWorkingDate=?
+                        WHERE EmployeeID=?""", args + (eid,))
             save_custom_fields("Employee", eid, f)
         else:
             new_id = db.execute("""INSERT INTO Employees (EmployeeName, Designation, Phone, JoinDate, MonthlySalary,
-                        BankAccount, Status) VALUES (?,?,?,?,?,?,?)""", args)
+                        BankAccount, Status, StartDate, LastWorkingDate) VALUES (?,?,?,?,?,?,?,?,?)""", args)
             save_custom_fields("Employee", new_id, f)
         flash("Employee saved.", "success")
         return redirect(url_for("employees_list"))
@@ -169,6 +185,23 @@ def salary_month():
                             columns=get_effective_columns("SalaryPayment"))
 
 
+def _parse_iso(v):
+    try:
+        return datetime.strptime(v[:10], "%Y-%m-%d").date() if v else None
+    except ValueError:
+        return None
+
+
+def ineligible_days(e, year, month):
+    """Calendar days of the month outside [StartDate (else JoinDate), LastWorkingDate] - never paid.
+    Both endpoints count as worked days."""
+    n = calendar.monthrange(year, month)[1]
+    first, last = date(year, month, 1), date(year, month, n)
+    start = _parse_iso(e["StartDate"]) or _parse_iso(e["JoinDate"]) or first
+    end = _parse_iso(e["LastWorkingDate"]) or last
+    return n - max((min(end, last) - max(start, first)).days + 1, 0)
+
+
 def compute_salary_figures(e, year, month):
     """Computes one employee's pay for a given month: gross pro-rated by
     days actually worked (days in month, minus any days before their Join
@@ -188,22 +221,9 @@ def compute_salary_figures(e, year, month):
     if att and att["DaysInMonth"]:
         days_in_month = att["DaysInMonth"]
 
-    # Days before Join Date: if the employee joined partway through this
-    # month, don't pay for the days before they joined. If they haven't
-    # joined by the end of this month at all, payable days is 0.
-    days_before_join = 0.0
-    join_date_str = e["JoinDate"]
-    if join_date_str:
-        try:
-            jd = datetime.strptime(join_date_str[:10], "%Y-%m-%d").date()
-            month_start = date(year, month, 1)
-            month_end = date(year, month, calendar.monthrange(year, month)[1])
-            if jd > month_end:
-                days_before_join = days_in_month  # not yet joined this month - 0 payable days
-            elif jd > month_start:
-                days_before_join = (jd - month_start).days  # join day itself still counts as worked
-        except ValueError:
-            pass
+    # Days outside the employment window (before Start/Join Date, after Last Working Date) are
+    # never paid; a month wholly outside it has 0 payable days.
+    days_before_join = float(ineligible_days(e, year, month))
 
     per_day = (gross / days_in_month) if days_in_month else 0
     payable_days = max(days_in_month - days_before_join - lop_days, 0)
@@ -329,7 +349,7 @@ def _get_payslip_context(pid):
                                   (att["AttendanceID"],))
     else:
         days_in_month = calendar.monthrange(payment["SalaryYear"], payment["SalaryMonth"])[1]
-        days_worked = max(days_in_month - payment["LOPDays"], 0)
+        days_worked = max(days_in_month - payment["LOPDays"] - ineligible_days(employee, payment["SalaryYear"], payment["SalaryMonth"]), 0)
         leave_days_total = 0
 
     return dict(payment=payment, employee=employee, company=company, month_name=month_name, amount_words=words,
@@ -572,7 +592,7 @@ def attendance_month():
             saved = True
         else:
             detail = {}
-            present_days, weekly_off_days, lop_days, notes = days_in_month, 0, 0, ""
+            present_days, weekly_off_days, lop_days, notes = days_in_month - ineligible_days(e, year, month), 0, 0, ""
             saved = False
         balance = get_leave_balance_asof(e["EmployeeID"], year, month)
         rows.append(dict(employee=e, present_days=present_days, weekly_off_days=weekly_off_days,

@@ -6,15 +6,15 @@
   <div class="card-header">Pending duplicate candidates ({{ reviews|length }})</div>
   <div class="table-responsive">
   <table class="table mb-0">
-    <thead><tr><th>Customer</th><th>Possible duplicate</th><th>Distance (m)</th><th>Matched on</th><th>Flagged</th><th></th></tr></thead>
+    <thead><tr><th>Customer</th><th>Possible duplicate</th><th>Reason</th><th>Distance (m)</th><th>Matched on</th><th>Flagged</th><th></th></tr></thead>
     <tbody>
       {% for r in reviews %}
       <tr>
         <td>{{ r.NameA }}</td><td>{{ r.NameB }}</td>
-        <td>{{ '%.2f'|format(r.DistanceMeters or 0) }}</td><td>{{ r.MatchedTerm }}</td><td>{{ r.CreatedAt }}</td>
+        <td>{{ {'phone': 'Phone match', 'location_name': 'Location + name', 'phone+location_name': 'Phone + location + name'}.get(r.MatchReason or 'location_name') }}</td><td>{{ '%.2f'|format(r.DistanceMeters) if r.DistanceMeters is not none else '-' }}</td><td>{{ r.MatchedTerm }}</td><td>{{ r.CreatedAt }}</td>
         <td><a class="btn btn-sm btn-brand" href="{{ url_for('customer_duplicate_review', review_id=r.ReviewID) }}">Review</a></td>
       </tr>
-      {% else %}<tr><td colspan="6" class="text-center text-muted py-4">No pending duplicates.</td></tr>{% endfor %}
+      {% else %}<tr><td colspan="7" class="text-center text-muted py-4">No pending duplicates.</td></tr>{% endfor %}
     </tbody>
   </table>
   </div>
