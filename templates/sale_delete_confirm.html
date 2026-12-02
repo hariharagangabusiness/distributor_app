@@ -35,7 +35,10 @@
       <ul>
         {% for r in issue_credit %}
         <li>{{ r.qty|round(2) }} {{ r.Unit }} of <strong>{{ r.ProductName }}</strong> on
-          <a href="{{ url_for('stock_issue_view', issue_id=r.IssueID) }}" target="_blank">{{ r.EmployeeName or 'that' }}'s Stock Issue for {{ r.IssueDate|dmy }}</a></li>
+          <a href="{{ url_for('stock_issue_view', issue_id=r.IssueID) }}" target="_blank">{{ r.EmployeeName or 'that' }}'s Stock Issue for {{ r.IssueDate|dmy }}</a>
+          {% if r.IssueStatus == 'Reconciled' %}— <strong>that issue is already Reconciled</strong>; its Expected
+          Amount, Discrepancy, Amount Due and Payment Status will be recalculated to match, and this will be logged
+          to its Activity history{% endif %}</li>
         {% endfor %}
       </ul>
     </li>

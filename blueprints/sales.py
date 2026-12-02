@@ -188,7 +188,7 @@ def sale_delete_impact(sid):
                                WHERE it.RefType='Sale' AND it.RefID=?
                                GROUP BY it.ProductID HAVING qty <> 0""", (sid,))
     issue_credit = db.query("""SELECT pr.ProductName, pr.Unit, ssl.QtyApplied AS qty, si.IssueID, si.IssueDate,
-                             e.EmployeeName
+                             si.Status AS IssueStatus, e.EmployeeName
                              FROM SaleStockIssueLinks ssl
                              JOIN StockIssueLines sil ON sil.LineID = ssl.StockIssueLineID
                              JOIN StockIssues si ON si.IssueID = sil.IssueID
@@ -230,7 +230,17 @@ def _sale_delete(sid):
     once this runs. Note this does NOT retroactively adjust any GST return
     or P&L figure already filed/shared outside the app for a period this
     sale fell in - both are computed live from the Sales table, so they'll
-    simply reflect the sale's absence from now on."""
+    simply reflect the sale's absence from now on.
+
+    A Sale actually CREDITED against a Reconciled Stock Issue's line (real
+    SaleStockIssueLinks rows) is the one case let through despite the lock
+    below: deleting it also un-credits that line and recalculates the
+    issue's Expected/Discrepancy/Due/Payment figures (see
+    reverse_sale_stock_issue_links), logged to the issue's own Activity
+    history - otherwise there'd be no way to ever remove such a sale. A Sale
+    merely dated/salespersoned to match a Reconciled issue with NO actual
+    credit (nothing to un-credit, no safe figure to recalculate) stays fully
+    blocked, same as an edit."""
     sale = db.query("""SELECT s.*, c.CustomerName FROM Sales s
                      JOIN Customers c ON c.CustomerID = s.CustomerID WHERE s.SaleID=?""", (sid,), one=True)
     if not sale:
@@ -238,7 +248,10 @@ def _sale_delete(sid):
         return redirect(url_for("sales_list"))
 
     locked_issue_id = locked_issue_for_sale(sid)
-    if locked_issue_id:
+    credited_issue_ids = {r["IssueID"] for r in db.query(
+        """SELECT DISTINCT sil.IssueID FROM SaleStockIssueLinks ssl
+           JOIN StockIssueLines sil ON sil.LineID = ssl.StockIssueLineID WHERE ssl.SaleID=?""", (sid,))}
+    if locked_issue_id and not credited_issue_ids:
         log_stock_issue_change(locked_issue_id, "Blocked Delete Attempt", f"Invoice {sale['InvoiceNumber']}",
                                 None, "delete blocked - this Stock Issue is Reconciled")
         flash(locked_sale_message(locked_issue_id, "delete"), "error")
@@ -269,6 +282,15 @@ def _sale_delete(sid):
                 sale["TotalAmount"] or 0, line_count,
                 current_user["UserID"] if current_user else None,
                 current_user["Username"] if current_user else None, reason))
+
+    # A credited-to-a-Reconciled-issue delete is the one case let through past the lock
+    # above (see _sale_delete's docstring) - log it to that issue's own Activity history
+    # before un-crediting it below, same as every other change to a "closed book" issue.
+    for issue_id in credited_issue_ids:
+        if issue_id == locked_issue_id or db.query(
+                "SELECT 1 FROM StockIssues WHERE IssueID=? AND Status='Reconciled'", (issue_id,), one=True):
+            log_stock_issue_change(issue_id, "Sale Unlinked & Deleted", f"Invoice {sale['InvoiceNumber']}",
+                                    None, reason)
 
     # Give back whatever this Sale credited toward a Stock Issue's Qty Sold,
     # and remove the link rows (mirrors the first step of an edit).
