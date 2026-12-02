@@ -270,7 +270,16 @@ def salary_refresh():
     since that money has already gone out the door."""
     year = int(request.form["year"])
     month = int(request.form["month"])
-    employees = db.query("SELECT * FROM Employees WHERE Status='Active'")
+    # Inactive (exited) employees are included only if they already have a row this month (so a
+    # leaver's Pending row is recalculated, not left stale) or their Start/Last Working Date falls
+    # in this month (so their final partial month still gets a row). Older leavers stay excluded.
+    ym = f"{year:04d}-{month:02d}"
+    employees = db.query("""SELECT * FROM Employees e WHERE e.Status='Active'
+                          OR (e.Status='Inactive' AND (
+                                EXISTS (SELECT 1 FROM SalaryPayments sp WHERE sp.EmployeeID=e.EmployeeID
+                                        AND sp.SalaryYear=? AND sp.SalaryMonth=?)
+                                OR substr(e.LastWorkingDate,1,7)=? OR substr(e.StartDate,1,7)=?))""",
+                         (year, month, ym, ym))
     updated = created = skipped_paid = 0
     for e in employees:
         existing = db.query("SELECT * FROM SalaryPayments WHERE EmployeeID=? AND SalaryYear=? AND SalaryMonth=?",
@@ -301,22 +310,30 @@ def salary_refresh():
 
 @bp.route("/salary/<int:pid>/pay", methods=["POST"])
 def salary_pay(pid):
-    payment = db.query("SELECT * FROM SalaryPayments WHERE PaymentID=?", (pid,), one=True)
-    db.execute("""UPDATE SalaryPayments SET Status='Paid', PaymentDate=?, PaymentMode=? WHERE PaymentID=?""",
-               (request.form.get("payment_date") or today_str(), request.form.get("payment_mode", "Bank"), pid))
-    if payment["AdvanceDeducted"] > 0:
-        remaining_to_apply = payment["AdvanceDeducted"]
-        advances = db.query("""SELECT * FROM AdvancePayments WHERE EmployeeID=? AND Status='Active'
-                             ORDER BY AdvanceDate""", (payment["EmployeeID"],))
-        for a in advances:
-            if remaining_to_apply <= 0:
-                break
-            deduct = min(a["MonthlyDeduction"], a["BalanceRemaining"], remaining_to_apply)
-            new_balance = a["BalanceRemaining"] - deduct
-            status = "Closed" if new_balance <= 0.0001 else "Active"
-            db.execute("UPDATE AdvancePayments SET BalanceRemaining=?, Status=? WHERE AdvanceID=?",
-                       (max(new_balance, 0), status, a["AdvanceID"]))
-            remaining_to_apply -= deduct
+    # Check-then-write inside one transaction so a double-submit / stale POST can't deduct advances twice.
+    with db.transaction():
+        payment = db.query("SELECT * FROM SalaryPayments WHERE PaymentID=?", (pid,), one=True)
+        if not payment:
+            flash("Salary record not found.", "error")
+            return redirect(url_for("salary_month"))
+        if payment["Status"] != "Pending":
+            flash("This salary is already marked as paid - nothing changed.", "warning")
+            return redirect(url_for("salary_month", year=payment["SalaryYear"], month=payment["SalaryMonth"]))
+        db.execute("""UPDATE SalaryPayments SET Status='Paid', PaymentDate=?, PaymentMode=? WHERE PaymentID=?""",
+                   (request.form.get("payment_date") or today_str(), request.form.get("payment_mode", "Bank"), pid))
+        if payment["AdvanceDeducted"] > 0:
+            remaining_to_apply = payment["AdvanceDeducted"]
+            advances = db.query("""SELECT * FROM AdvancePayments WHERE EmployeeID=? AND Status='Active'
+                                 ORDER BY AdvanceDate""", (payment["EmployeeID"],))
+            for a in advances:
+                if remaining_to_apply <= 0:
+                    break
+                deduct = min(a["MonthlyDeduction"], a["BalanceRemaining"], remaining_to_apply)
+                new_balance = a["BalanceRemaining"] - deduct
+                status = "Closed" if new_balance <= 0.0001 else "Active"
+                db.execute("UPDATE AdvancePayments SET BalanceRemaining=?, Status=? WHERE AdvanceID=?",
+                           (max(new_balance, 0), status, a["AdvanceID"]))
+                remaining_to_apply -= deduct
     flash("Salary marked as paid.", "success")
     return redirect(url_for("salary_month", year=payment["SalaryYear"], month=payment["SalaryMonth"]))
 
