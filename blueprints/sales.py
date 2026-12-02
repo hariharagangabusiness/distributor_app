@@ -1044,12 +1044,16 @@ def log_sale_location(sale_id, user, lat_raw, lng_raw, accuracy_raw):
     provided (geolocation denied/unavailable/unsupported, or it simply
     hadn't resolved yet by the time the form was submitted) - this must
     never raise or block the sale that was just saved."""
-    if not user or lat_raw in (None, "") or lng_raw in (None, ""):
+    if lat_raw in (None, "") or lng_raw in (None, ""):
         return
     try:
         lat = float(lat_raw)
         lng = float(lng_raw)
     except (TypeError, ValueError):
+        return
+    # Kept on the Sale itself so the invoice can show it; a save without a fix never overwrites it.
+    db.execute("UPDATE Sales SET Latitude=?, Longitude=? WHERE SaleID=?", (lat, lng, sale_id))
+    if not user:
         return
     try:
         accuracy = float(accuracy_raw) if accuracy_raw not in (None, "") else None

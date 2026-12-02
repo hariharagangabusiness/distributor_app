@@ -21,6 +21,9 @@
   .totals-table td { border: 1px solid #666; padding: 5px 8px; }
   .totals-table td:last-child { text-align: right; }
   .totals-table tr.grand td { font-weight: bold; font-size: 14px; }
+  .pay-status { text-align: center; font-weight: bold; font-size: 15px; padding: 4px 14px; margin: 0 0 10px auto; width: 300px; max-width: 100%; border-radius: 4px; border: 2px solid; }
+  .pay-status.paid { color: #0a7a2f; border-color: #0a7a2f; background: #e6f6ec; }
+  .pay-status.unpaid { color: #b00020; border-color: #b00020; background: #fdecee; }
   .words { margin-bottom: 14px; }
   .bottom-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-top: 20px; }
   .qr-box { text-align: center; font-size: 11px; }
@@ -143,7 +146,16 @@
     {% endif %}
   </table>
 
+  {% if sale.Status not in ('Draft', 'Cancelled') %}
+  {% if balance_due <= 0.01 %}<div class="pay-status paid" id="payStatus">Paid</div>
+  {% else %}<div class="pay-status unpaid" id="payStatus">Un-paid</div>{% endif %}
+  {% endif %}
+
   <div class="words"><strong>Amount in Words:</strong> {{ amount_words }}</div>
+  {% if sale.Latitude is not none and sale.Longitude is not none %}
+  <div class="words"><strong>Location:</strong> {{ sale.Latitude }}, {{ sale.Longitude }}
+    <a href="https://www.google.com/maps?q={{ sale.Latitude }},{{ sale.Longitude }}" target="_blank" rel="noopener">View on Map</a></div>
+  {% endif %}
 
   <div class="bottom-row">
     <div>

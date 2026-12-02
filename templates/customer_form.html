@@ -81,6 +81,7 @@
       <div id="locationStatus" class="form-text mt-1">
         {% if customer and customer.Latitude is not none and customer.Longitude is not none %}
         <span class="text-success">✓ Location saved — this customer can be added to a Visit Plan.</span>
+        <a href="https://www.google.com/maps?q={{ customer.Latitude }},{{ customer.Longitude }}" target="_blank" rel="noopener" id="customerMapLink" class="ms-2">View on Map</a>
         {% else %}
         <span class="text-muted">No location set yet — this customer can't be added to a Visit Plan until one is saved.</span>
         {% endif %}
@@ -118,7 +119,8 @@
     navigator.geolocation.getCurrentPosition(function (pos) {
       document.getElementById('customer_lat').value = pos.coords.latitude;
       document.getElementById('customer_lng').value = pos.coords.longitude;
-      status.innerHTML = '<span class="text-success">✓ Location captured - remember to Save Customer.</span>';
+      status.innerHTML = '<span class="text-success">✓ Location captured - remember to Save Customer.</span> ' +
+        '<a href="https://www.google.com/maps?q=' + pos.coords.latitude + ',' + pos.coords.longitude + '" target="_blank" rel="noopener" id="customerMapLink" class="ms-2">View on Map</a>';
       btn.disabled = false;
       btn.innerHTML = '<i class="bi bi-geo-alt"></i> Use my current location';
     }, function () {
