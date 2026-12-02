@@ -30,7 +30,7 @@
       {% for c in customers %}
       <tr>
         <td data-col="account_number" data-label="Account #" class="text-muted small">{{ c.AccountNumber or '-' }}</td>
-        <td data-col="name" data-label="Name" data-key-field="primary">{{ c.CustomerName }}</td><td data-col="contact" data-label="Contact">{{ c.ContactPerson or '-' }}</td><td data-col="phone" data-label="Phone" data-key-field="secondary">{{ c.Phone or '-' }}</td>
+        <td data-col="name" data-label="Name" data-key-field="primary">{{ c.CustomerName }}{% if c.Latitude is not none and c.Longitude is not none %} <a href="https://www.google.com/maps?q={{ c.Latitude }},{{ c.Longitude }}" target="_blank" rel="noopener" class="small ms-1" title="View on Map"><i class="bi bi-geo-alt"></i> View on Map</a>{% endif %}</td><td data-col="contact" data-label="Contact">{{ c.ContactPerson or '-' }}</td><td data-col="phone" data-label="Phone" data-key-field="secondary">{{ c.Phone or '-' }}</td>
         <td data-col="zone" data-label="Zone">{{ c.Zone or '-' }}</td>
         <td data-col="parent_account" data-label="Parent Account">
           {% if c.ParentCustomerID %}<a href="{{ url_for('customer_purchase_history', cid=c.ParentCustomerID) }}">{{ c.ParentCustomerName }}</a>{% if c.ParentAccountNumber %} <span class="text-muted small">({{ c.ParentAccountNumber }})</span>{% endif %}

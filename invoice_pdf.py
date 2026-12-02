@@ -174,7 +174,23 @@ def build_invoice_pdf(sale, lines, company, amount_words):
     story.append(totals_tbl)
     story.append(Spacer(1, 6))
 
+    if sale["Status"] not in ("Draft", "Cancelled"):
+        paid = round(balance_due, 2) <= 0.01
+        hexc = "#0a7a2f" if paid else "#b00020"
+        status_tbl = Table([[_p(f'<font color="{hexc}"><b>{"Paid" if paid else "Un-paid"}</b></font>',
+                                ParagraphStyle("pay", parent=NORMAL, alignment=TA_CENTER, fontSize=11, leading=14))]],
+                           colWidths=[80 * mm], hAlign="RIGHT")
+        status_tbl.setStyle(TableStyle([
+            ("BOX", (0, 0), (-1, -1), 1.2, colors.HexColor(hexc)),
+            ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#e6f6ec" if paid else "#fdecee"))]))
+        story.append(status_tbl)
+        story.append(Spacer(1, 6))
+
     story.append(_p(f"<b>Amount in Words:</b> {amount_words}", NORMAL))
+    if sale["Latitude"] is not None and sale["Longitude"] is not None:
+        url = f"https://www.google.com/maps?q={sale['Latitude']},{sale['Longitude']}"
+        story.append(_p(f'<b>Location:</b> {sale["Latitude"]}, {sale["Longitude"]} '
+                        f'<link href="{url}" color="blue">View on Map</link>', NORMAL))
     story.append(Spacer(1, 10))
 
     # --- Bank + terms + signature ------------------------------------------------------------

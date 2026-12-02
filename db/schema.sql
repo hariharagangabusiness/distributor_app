@@ -303,6 +303,8 @@ CREATE TABLE IF NOT EXISTS Sales (
     -- before this column existed; that history genuinely isn't recorded
     -- anywhere and was never backfilled with a guessed value.
     CreatedAt               TEXT,
+    Latitude                REAL,  -- device GPS captured when the sale was last saved with a fix (NULL = none);
+    Longitude               REAL,  -- shown with a Google Maps link on the invoice. See log_sale_location().
     FOREIGN KEY (CustomerID) REFERENCES Customers(CustomerID),
     FOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)
 );
