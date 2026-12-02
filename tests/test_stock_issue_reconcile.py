@@ -183,17 +183,42 @@ class SaleIssueLockingTests(DBTestCase):
         status = db.query("SELECT Status FROM Sales WHERE SaleID=?", (self.ctx["sale_id"],), one=True)["Status"]
         self.assertEqual(status, "Completed")
 
-    def test_deleting_an_entangled_sale_is_blocked_with_a_flash(self):
+    def test_deleting_a_credited_entangled_sale_unlinks_and_corrects_the_issue(self):
+        """Unlike editing/cancelling, deleting a sale that's actually CREDITED against a
+        Reconciled issue's line must be let through - it's the only way to ever remove such
+        a sale - and must un-credit that line and recalculate the issue's own figures."""
         client = self._entangled_sale()
         sid = self.ctx["sale_id"]
-        resp = client.post(f"/sales/{sid}/delete", data={"delete_reason": "oops"}, follow_redirects=True)
+        issue_id = self.ctx["issue_id"]
+        resp = client.post(f"/sales/{sid}/delete", data={"delete_reason": "wrong customer, re-entering"},
+                           follow_redirects=True)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(db.query("SELECT COUNT(*) c FROM Sales WHERE SaleID=?", (sid,), one=True)["c"], 0)
+        self.assertEqual(self._qty_sold(), 0)
+        self.assertEqual(db.query("SELECT COUNT(*) c FROM SaleStockIssueLinks WHERE SaleID=?", (sid,), one=True)["c"], 0)
+        issue = db.query("""SELECT ExpectedAmount, Discrepancy, AmountDue, PaymentStatus
+                          FROM StockIssues WHERE IssueID=?""", (issue_id,), one=True)
+        self.assertEqual((issue["ExpectedAmount"], issue["Discrepancy"], issue["AmountDue"], issue["PaymentStatus"]),
+                         (0, 0, 0, "Paid"))
+        actions = [r["Action"] for r in db.query("SELECT Action FROM StockIssueAuditLog WHERE IssueID=?",
+                                                  (issue_id,))]
+        self.assertIn("Sale Unlinked & Deleted", actions)
+
+    def test_deleting_a_sale_merely_dated_within_a_reconciled_issue_stays_blocked(self):
+        """No actual SaleStockIssueLinks credit here (the issue didn't exist yet when this sale
+        was made) - nothing to un-credit or safely recalculate, so this stays fully blocked."""
+        emp, cust, prod = self.make_employee(), self.make_customer(), self.make_product()
+        with appmod.app.app_context():
+            sale_id = appmod.create_sale(
+                customer_id=cust, sale_date="2026-09-21", status="Completed", payment_status="Paid",
+                payment_due_date=None, amount_received=1000, notes=None, place_of_supply_code="36",
+                lines=[(prod, 10, 100.0)], employee_id=emp)
+        self.make_reconciled_stock_issue(emp, prod, "2026-09-21", qty_issued=50, qty_sold=5)
+        client = self.make_admin_client()
+        resp = client.post(f"/sales/{sale_id}/delete", data={"delete_reason": "oops"}, follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
         self.assertIn(b"Reopen &amp; Correct", resp.data)
-        self.assertEqual(db.query("SELECT COUNT(*) c FROM Sales WHERE SaleID=?", (sid,), one=True)["c"], 1)
-        self.assertEqual(self._qty_sold(), 10)
-        actions = [r["Action"] for r in db.query("SELECT Action FROM StockIssueAuditLog WHERE IssueID=?",
-                                                  (self.ctx["issue_id"],))]
-        self.assertIn("Blocked Delete Attempt", actions)
+        self.assertEqual(db.query("SELECT COUNT(*) c FROM Sales WHERE SaleID=?", (sale_id,), one=True)["c"], 1)
 
     def test_header_only_edit_succeeds_but_quantity_or_status_edits_do_not(self):
         client = self._entangled_sale()

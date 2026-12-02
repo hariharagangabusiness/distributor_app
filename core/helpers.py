@@ -920,13 +920,39 @@ def reverse_sale_stock_issue_links(sale_id):
     rows - the first step whenever a Sale is being edited, before its
     quantities/salesperson/date are re-evaluated and (maybe) re-credited
     from scratch. Floors at 0 so this is safe even if the Stock Issue line
-    was itself edited down in the meantime."""
-    links = db.query("SELECT * FROM SaleStockIssueLinks WHERE SaleID=?", (sale_id,))
+    was itself edited down in the meantime. If the issue is already
+    Reconciled (the Sale is being deleted outright, via the one path that's
+    allowed to reach a Reconciled issue's lines - see locked_issue_for_sale's
+    callers), its ExpectedAmount/Discrepancy/AmountDue/PaymentStatus are
+    recalculated too, so a "closed book" issue's own header figures never
+    silently drift out of sync with its lines."""
+    links = db.query("""SELECT ssl.*, sil.IssueID FROM SaleStockIssueLinks ssl
+                      JOIN StockIssueLines sil ON sil.LineID = ssl.StockIssueLineID WHERE ssl.SaleID=?""", (sale_id,))
     for link in links:
         db.execute("""UPDATE StockIssueLines SET QtySold = MAX(COALESCE(QtySold, 0) - ?, 0),
                     DiscountAmount = MAX(COALESCE(DiscountAmount, 0) - ?, 0) WHERE LineID=?""",
                    (link["QtyApplied"], link["DiscountApplied"] or 0, link["StockIssueLineID"]))
     db.execute("DELETE FROM SaleStockIssueLinks WHERE SaleID=?", (sale_id,))
+    for issue_id in {link["IssueID"] for link in links}:
+        if db.query("SELECT 1 FROM StockIssues WHERE IssueID=? AND Status='Reconciled'", (issue_id,), one=True):
+            _recompute_stock_issue_expected(issue_id)
+
+
+def _recompute_stock_issue_expected(issue_id):
+    """Recomputes a Stock Issue's ExpectedAmount from its current StockIssueLines (same
+    QtySold*UnitPrice - DiscountAmount formula the Reconcile save uses), and the Discrepancy/
+    AmountDue/PaymentStatus that derive from it. CashCollected is left untouched - the cash/bank
+    a salesperson physically handed in doesn't change just because a line's Qty Sold did."""
+    expected_amount = round(max(db.query(
+        """SELECT COALESCE(SUM(QtySold * UnitPrice - DiscountAmount), 0) e
+           FROM StockIssueLines WHERE IssueID=?""", (issue_id,), one=True)["e"], 0), 2)
+    cash_collected = db.query("SELECT CashCollected FROM StockIssues WHERE IssueID=?",
+                               (issue_id,), one=True)["CashCollected"] or 0
+    discrepancy = round(cash_collected - expected_amount, 2)
+    amount_due = round(max(expected_amount - cash_collected, 0), 2)
+    payment_status = "Paid" if amount_due <= 0 else ("Unpaid" if cash_collected <= 0 else "Partial")
+    db.execute("""UPDATE StockIssues SET ExpectedAmount=?, Discrepancy=?, AmountDue=?, PaymentStatus=?
+                WHERE IssueID=?""", (expected_amount, discrepancy, amount_due, payment_status, issue_id))
 
 
 class SaleStockIssueLockedError(Exception):
