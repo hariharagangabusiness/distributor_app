@@ -305,6 +305,8 @@ CREATE TABLE IF NOT EXISTS Sales (
     CreatedAt               TEXT,
     Latitude                REAL,  -- device GPS captured when the sale was last saved with a fix (NULL = none);
     Longitude               REAL,  -- shown with a Google Maps link on the invoice. See log_sale_location().
+    SignedBillPath          TEXT,  -- file name (under <DATA_DIR>/signed_bills/) of the customer-signed paper bill photo
+    SignedBillUploadedAt    TEXT,  -- IST 'YYYY-MM-DD HH:MM:SS'
     FOREIGN KEY (CustomerID) REFERENCES Customers(CustomerID),
     FOREIGN KEY (EmployeeID) REFERENCES Employees(EmployeeID)
 );

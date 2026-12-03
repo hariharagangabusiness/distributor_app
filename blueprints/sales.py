@@ -6,8 +6,9 @@ from core import customer_dupes
 from core.auth import admin_required, get_current_user
 from core.helpers import locked_issue_for_sale, locked_sale_message, INDIAN_STATES, MONTH_NAMES, STATE_NAME_BY_CODE, SaleStockIssueLockedError, UPLOAD_ROOT, _now_ist, amount_in_words, build_target_view, create_sale, custom_field_attachment_module, get_attachments, get_company_settings, get_custom_attachments, get_custom_field_defs, get_custom_values, get_customer_due_info, get_effective_columns, get_effective_form_fields, get_products_with_stock, get_target_buckets, log_stock_issue_change, next_customer_account_number, pct, reverse_sale_stock_issue_links, sale_balance_due, sale_due_amount, save_custom_fields, target_days_elapsed, target_month_bounds, today_str, unlinked_sale_rows
 from datetime import date, datetime, timedelta
-from flask import flash, redirect, render_template, request, url_for
+from flask import abort, flash, redirect, render_template, request, send_from_directory, url_for
 from markupsafe import Markup, escape
+from werkzeug.utils import secure_filename
 
 
 
@@ -116,6 +117,10 @@ def sales_list():
     params = []
     if filt == "unassigned":
         where.append("c.IsUnassignedBucket = 1")
+    elif filt == "signed":
+        where.append("s.SignedBillPath IS NOT NULL")
+    elif filt == "unsigned":
+        where.append("s.SignedBillPath IS NULL")
     if employee_id:
         where.append("s.EmployeeID = ?")
         params.append(employee_id)
@@ -986,6 +991,77 @@ def sale_invoice_pdf(sid):
     safe_name = sale["InvoiceNumber"].replace("/", "-")
     return Response(pdf_bytes, mimetype="application/pdf",
                      headers={"Content-Disposition": f'inline; filename="Invoice-{safe_name}.pdf"'})
+
+
+SIGNED_BILL_MAX_BYTES = 10 * 1024 * 1024
+
+
+def signed_bill_dir():
+    # DB_PATH fallback: a deploy that sets only DB_PATH (see db.py) keeps photos on the same
+    # persistent volume as the database instead of inside the wiped-on-redeploy checkout.
+    base = os.environ.get("DATA_DIR")
+    if not base and os.environ.get("DB_PATH"):
+        base = os.path.dirname(os.path.abspath(os.environ["DB_PATH"]))
+    return os.path.join(base or os.path.join(db.BASE_DIR, "data"), "signed_bills")
+
+
+def _looks_like_image(head, ext):
+    if ext in ("jpg", "jpeg"):
+        return head.startswith(b"\xff\xd8\xff")
+    if ext == "png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    return head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+
+
+@bp.route("/sales/<int:sid>/signed-bill", methods=["POST"])
+def sale_signed_bill_upload(sid):
+    sale = db.query("SELECT SaleID FROM Sales WHERE SaleID=?", (sid,), one=True)
+    if not sale:
+        flash("Sale not found.", "error")
+        return redirect(url_for("sales_list"))
+    back = redirect(url_for("sale_invoice", sid=sid))
+    upload = request.files.get("signed_bill")
+    if not upload or not upload.filename:
+        flash("Choose or capture a photo of the signed bill first.", "error")
+        return back
+    ext = secure_filename(upload.filename).rpartition(".")[2].lower()
+    head = upload.stream.read(12)
+    size = upload.stream.seek(0, os.SEEK_END)
+    upload.stream.seek(0)
+    if ext not in ("jpg", "jpeg", "png", "webp") or not _looks_like_image(head, ext):
+        flash("Only JPG, PNG or WEBP photos can be attached.", "error")
+        return back
+    if size > SIGNED_BILL_MAX_BYTES:
+        flash("That photo is larger than 10 MB - please retake or resize it.", "error")
+        return back
+    folder = signed_bill_dir()
+    os.makedirs(folder, exist_ok=True)
+    now = _now_ist()
+    name = f"{sid}_{now.strftime('%Y%m%d%H%M%S%f')}.{ext}"
+    upload.save(os.path.join(folder, name))
+    # Read-old + write-new in one transaction so two simultaneous uploads can't orphan a file.
+    with db.transaction():
+        old = db.query("SELECT SignedBillPath FROM Sales WHERE SaleID=?", (sid,), one=True)["SignedBillPath"]
+        db.execute("UPDATE Sales SET SignedBillPath=?, SignedBillUploadedAt=? WHERE SaleID=?",
+                   (name, now.strftime("%Y-%m-%d %H:%M:%S"), sid))
+    if old:
+        try:
+            os.remove(os.path.join(folder, os.path.basename(old)))
+        except OSError:
+            pass
+    flash("Signed bill photo saved.", "success")
+    return back
+
+
+@bp.route("/sales/<int:sid>/signed-bill/image")
+def sale_signed_bill_image(sid):
+    sale = db.query("SELECT SignedBillPath FROM Sales WHERE SaleID=?", (sid,), one=True)
+    if not sale or not sale["SignedBillPath"]:
+        abort(404)
+    resp = send_from_directory(signed_bill_dir(), os.path.basename(sale["SignedBillPath"]))
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
 
 
 @bp.route("/sales/<int:sid>/upi-qr.png")

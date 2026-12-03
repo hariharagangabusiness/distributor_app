@@ -9,6 +9,7 @@ secret_key.txt
 # database: real data shouldn't be committed, and on Railway this should
 # live on the mounted Volume too if you want uploads to survive a redeploy.
 uploads/
+/data/
 
 # Python
 __pycache__/

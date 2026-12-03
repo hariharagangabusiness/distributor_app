@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 db/distributor.db
 uploads/
+data/
 secret_key.txt
 .git/
 .gitignore
