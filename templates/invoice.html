@@ -35,6 +35,12 @@
   .company-name { font-size: 15px; font-weight: bold; }
   .no-print { text-align: center; margin-bottom: 16px; }
   .no-print button, .no-print a { padding: 8px 18px; font-size: 14px; margin: 0 4px; cursor: pointer; }
+  .signed-bill { max-width: 900px; margin: 0 auto 16px; background: #fff; border: 1px solid #ccc; padding: 12px; }
+  .signed-bill img { max-width: 180px; max-height: 180px; margin: 8px 0 4px; border: 1px solid #999; }
+  .signed-bill form { margin-top: 8px; }
+  .signed-bill input { max-width: 100%; }
+  .signed-bill .msg { margin-bottom: 8px; color: #0a7a2f; }
+  .signed-bill .msg.error { color: #b00020; }
   @media print {
     body { background: #fff; padding: 0; }
     .sheet { border: none; padding: 0; max-width: none; }
@@ -58,6 +64,25 @@
   <a href="{{ url_for('sale_invoice_thermal', sid=sale.SaleID) }}">🧾 Print 58mm Thermal Receipt</a>
   &nbsp;|&nbsp;
   <a href="{{ url_for('sale_view', sid=sale.SaleID) }}">Back to Sale</a>
+</div>
+
+<div class="no-print signed-bill">
+  {% for category, message in get_flashed_messages(with_categories=true) %}
+  <div class="msg {{ category }}" role="alert">{{ message }}</div>
+  {% endfor %}
+  <strong>Capture / Upload Signed Bill</strong>
+  {% if sale.SignedBillPath %}
+  <div>
+    <a href="{{ url_for('sale_signed_bill_image', sid=sale.SaleID) }}" target="_blank" rel="noopener" title="Click to enlarge">
+      <img src="{{ url_for('sale_signed_bill_image', sid=sale.SaleID) }}" alt="Signed bill photo (click to enlarge)"></a>
+    <div>Uploaded {{ sale.SignedBillUploadedAt }}</div>
+  </div>
+  {% endif %}
+  <form method="post" action="{{ url_for('sale_signed_bill_upload', sid=sale.SaleID) }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="file" name="signed_bill" accept="image/*" capture="environment" required aria-label="Signed bill photo">
+    <button type="submit">{{ 'Replace Photo' if sale.SignedBillPath else 'Upload Photo' }}</button>
+  </form>
 </div>
 
 <div class="sheet">

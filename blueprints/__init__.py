@@ -24,6 +24,8 @@ ENDPOINT_ALIASES = {
     "sale_invoice_thermal": "sales.sale_invoice_thermal",
     "sale_invoice_pdf": "sales.sale_invoice_pdf",
     "sale_upi_qr": "sales.sale_upi_qr",
+    "sale_signed_bill_upload": "sales.sale_signed_bill_upload",
+    "sale_signed_bill_image": "sales.sale_signed_bill_image",
     "targets_view": "sales.targets_view",
     "target_save": "sales.target_save",
     "target_delete": "sales.target_delete",
