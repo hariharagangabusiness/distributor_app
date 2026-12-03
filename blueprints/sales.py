@@ -4,6 +4,7 @@ import db
 import os
 from core import customer_dupes
 from core.auth import admin_required, get_current_user
+from core.customer_pricing import lock_arc_prices
 from core.helpers import locked_issue_for_sale, locked_sale_message, INDIAN_STATES, MONTH_NAMES, STATE_NAME_BY_CODE, SaleStockIssueLockedError, UPLOAD_ROOT, _now_ist, amount_in_words, build_target_view, create_sale, custom_field_attachment_module, get_attachments, get_company_settings, get_custom_attachments, get_custom_field_defs, get_custom_values, get_customer_due_info, get_effective_columns, get_effective_form_fields, get_products_with_stock, get_target_buckets, log_stock_issue_change, next_customer_account_number, pct, reverse_sale_stock_issue_links, sale_balance_due, sale_due_amount, save_custom_fields, target_days_elapsed, target_month_bounds, today_str, unlinked_sale_rows
 from datetime import date, datetime, timedelta
 from flask import abort, flash, redirect, render_template, request, send_from_directory, url_for
@@ -374,6 +375,10 @@ def resolve_sale_customer(f):
                        VALUES (?,?,?,?,1,?)""", (name, address, phone, zone, next_customer_account_number()))
 
 
+def flash_arc_lock(count):
+    flash(f"ARC contract rate applied to {count} line(s) - only an Admin can override it.", "warning")
+
+
 def locked_salesperson_employee_id():
     """If the signed-in user is a Staff/Supervisor linked to an Employee
     record, their Salesperson field on the Sales form is auto-picked and
@@ -410,6 +415,9 @@ def sale_form():
         except ValueError as e:
             flash(str(e), "error")
             return redirect(url_for("sale_form"))
+        lines, arc_locked = lock_arc_prices(customer_id, f["sale_date"], lines, get_current_user())
+        if arc_locked:
+            flash_arc_lock(arc_locked)
 
         place_of_supply_code = f.get("place_of_supply_code", "") or company["StateCode"]
         locked_employee_id = locked_salesperson_employee_id()
@@ -499,6 +507,10 @@ def sale_edit(sid):
         except ValueError as e:
             flash(str(e), "error")
             return redirect(url_for("sale_edit", sid=sid))
+        # A no-op while this route is Admin-only; keeps the lock if that gate is ever relaxed.
+        lines, arc_locked = lock_arc_prices(customer_id, f["sale_date"], lines, get_current_user())
+        if arc_locked:
+            flash_arc_lock(arc_locked)
 
         place_of_supply_code = f.get("place_of_supply_code", "") or company["StateCode"]
         employee_id = int(f["employee_id"]) if f.get("employee_id") else None
@@ -702,6 +714,9 @@ def sales_import_confirm():
         info = group_info[g]
         customer = db.query("SELECT * FROM Customers WHERE CustomerID=?", (customer_id,), one=True)
         place_of_supply_code = (customer["StateCode"] if customer else "") or company["StateCode"]
+        lines, arc_locked = lock_arc_prices(customer_id, info["sale_date"], lines, get_current_user())
+        if arc_locked:
+            flash_arc_lock(arc_locked)
         sale_id = create_sale(
             customer_id=customer_id, sale_date=info["sale_date"], status="Completed",
             payment_status=info["payment_status"], payment_due_date=None,

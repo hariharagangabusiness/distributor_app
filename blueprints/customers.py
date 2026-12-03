@@ -3,9 +3,11 @@ import bulk_import
 import db
 import os
 from core import customer_dupes
-from core.auth import admin_required, get_current_user
+from core import customer_pricing as pricing
+from core.auth import admin_required, admin_required_403, get_current_user
 from core.helpers import INDIAN_STATES, STATE_NAME_BY_CODE, _pdf_data_table, format_date_dmy, get_company_settings, get_custom_attachments, get_custom_field_defs, get_custom_values, get_customer_due_info, get_effective_columns, next_customer_account_number, save_custom_fields, today_str
-from flask import flash, jsonify, redirect, render_template, request, url_for
+from datetime import date
+from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 from formatting import indian_number_format
 
 
@@ -107,6 +109,11 @@ def customers_merge_duplicates():
             placeholders = ",".join("?" * len(dup_ids))
             db.execute(f"UPDATE Sales SET CustomerID=? WHERE CustomerID IN ({placeholders})",
                        (primary_id, *dup_ids))
+            for dup_id in dup_ids:
+                pricing.retire_pricing(dup_id)
+            for table in ("CustomerArcRates", "CustomerIncentiveSlabs", "CustomerIncentivePayouts"):
+                db.execute(f"UPDATE {table} SET CustomerID=? WHERE CustomerID IN ({placeholders})",
+                           (primary_id, *dup_ids))
             db.execute(f"DELETE FROM Customers WHERE CustomerID IN ({placeholders})", tuple(dup_ids))
             flash(f"Merged {len(dup_ids)} duplicate(s) into '{db.query('SELECT CustomerName FROM Customers WHERE CustomerID=?', (primary_id,), one=True)['CustomerName']}'.", "success")
         else:
@@ -292,7 +299,208 @@ def customer_form(cid=None):
                             parent_candidates=customer_parent_candidates(exclude_cid=cid), has_children=customer_has_children(cid),
                             custom_fields=custom_fields, custom_values=custom_values,
                             cf_record_id=cid, custom_attachments=get_custom_attachments("Customer", cid),
-                            zones=zones)
+                            zones=zones, pricing=_pricing_view(customer) if customer else None)
+
+
+# ---------------------------------------------------------------------
+# Customers: ARC pricing and volume incentives. Every write is Admin-only (403).
+# ---------------------------------------------------------------------
+
+
+def _incentive_customer_ids(customer):
+    cid = customer["CustomerID"]
+    if not customer["IncentiveIncludeBranches"]:
+        return [cid]
+    return _customer_group_ids(cid, db.query("SELECT CustomerID FROM Customers WHERE ParentCustomerID=?", (cid,)))
+
+
+def _pricing_view(customer):
+    """Data for the Customer page's pricing sections; non-Admins only get the status badges."""
+    user = get_current_user()
+    if not user or user["Role"] != "Admin":
+        return {"is_admin": False}
+    cid = customer["CustomerID"]
+    return {
+        "is_admin": True,
+        "rates": db.query("""SELECT r.*, p.ProductName FROM CustomerArcRates r
+                           JOIN Products p ON p.ProductID=r.ProductID WHERE r.CustomerID=?
+                           ORDER BY r.Status, p.ProductName, r.MinQty""", (cid,)),
+        "products": db.query("SELECT ProductID, ProductName, SellingPrice FROM Products WHERE Active=1 ORDER BY ProductName"),
+        "slabs": db.query("""SELECT * FROM CustomerIncentiveSlabs WHERE CustomerID=?
+                           ORDER BY Status, MinThreshold""", (cid,)),
+        "payouts": db.query("""SELECT * FROM CustomerIncentivePayouts WHERE CustomerID=?
+                             ORDER BY PeriodStart DESC, Id DESC""", (cid,)),
+        "progress": pricing.incentive_progress(customer, _incentive_customer_ids(customer),
+                                               date.fromisoformat(today_str())),
+        "period_types": pricing.PERIOD_TYPES, "metric_types": pricing.METRIC_TYPES,
+        "reward_types": pricing.REWARD_TYPES, "row_statuses": pricing.ROW_STATUSES,
+        "next_status": pricing.PAYOUT_NEXT_STATUS, "today": today_str(),
+    }
+
+
+def _pricing_customer(cid):
+    customer = db.query("SELECT * FROM Customers WHERE CustomerID=? AND IsUnassignedBucket=0", (cid,), one=True)
+    if not customer:
+        abort(404)
+    return customer
+
+
+def _back_to_pricing(cid, message, category="success"):
+    flash(message, category)
+    return redirect(url_for("customer_form", cid=cid) + "#pricing")
+
+
+def _number(name, label, required=True):
+    raw = (request.form.get(name) or "").strip()
+    if not raw:
+        if required:
+            raise ValueError(f"{label} is required.")
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{label} must be a number.")
+    if not 0 <= value < float("inf"):
+        raise ValueError(f"{label} must be zero or more.")
+    return value
+
+
+def _iso_date(name, label):
+    raw = (request.form.get(name) or "").strip()
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(raw).isoformat()
+    except ValueError:
+        raise ValueError(f"{label} isn't a valid date.")
+
+
+def _choice(name, allowed):
+    value = request.form.get(name)
+    if value not in allowed:
+        raise ValueError(f"Invalid {name.replace('_', ' ')}.")
+    return value
+
+
+def _save_pricing_row(table, cid, row_id, values):
+    """Inserts a new rate/slab row, or updates row_id if it belongs to this customer."""
+    if row_id:
+        if not db.query(f"SELECT 1 FROM {table} WHERE Id=? AND CustomerID=?", (row_id, cid), one=True):
+            abort(404)
+        sets = ", ".join(f"{k}=?" for k in values)
+        db.execute(f"UPDATE {table} SET {sets} WHERE Id=?", (*values.values(), row_id))
+    else:
+        values = dict(values, CustomerID=cid, CreatedBy=get_current_user()["Username"],
+                      CreatedAt=pricing.now_stamp())
+        db.execute(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({','.join('?' * len(values))})",
+                   tuple(values.values()))
+
+
+@bp.route("/customers/<int:cid>/arc", methods=["POST"])
+@admin_required_403
+def customer_arc_settings(cid):
+    _pricing_customer(cid)
+    active = 1 if request.form.get("arc_active") else 0
+    db.execute("UPDATE Customers SET ArcActive=? WHERE CustomerID=?", (active, cid))
+    return _back_to_pricing(cid, f"ARC pricing {'activated' if active else 'deactivated'}.")
+
+
+@bp.route("/customers/<int:cid>/arc/rates", methods=["POST"])
+@bp.route("/customers/<int:cid>/arc/rates/<int:rate_id>", methods=["POST"])
+@admin_required_403
+def customer_arc_rate_save(cid, rate_id=None):
+    _pricing_customer(cid)
+    try:
+        values = {"ContractRate": _number("contract_rate", "Contract rate"),
+                  "MinQty": _number("min_qty", "Minimum quantity", required=False) or 0,
+                  "ValidFrom": _iso_date("valid_from", "Valid From"), "ValidTo": _iso_date("valid_to", "Valid To"),
+                  "Status": _choice("status", pricing.ROW_STATUSES),
+                  "Notes": (request.form.get("notes") or "").strip(), "UpdatedAt": pricing.now_stamp()}
+        if values["ContractRate"] <= 0:
+            raise ValueError("Contract rate must be greater than zero.")
+        if values["ValidFrom"] and values["ValidTo"] and values["ValidTo"] < values["ValidFrom"]:
+            raise ValueError("Valid To can't be before Valid From.")
+        if not rate_id:
+            product_id = request.form.get("product_id", type=int)
+            if not db.query("SELECT 1 FROM Products WHERE ProductID=?", (product_id,), one=True):
+                raise ValueError("Pick a product.")
+            values["ProductID"] = product_id
+    except ValueError as e:
+        return _back_to_pricing(cid, str(e), "error")
+    _save_pricing_row("CustomerArcRates", cid, rate_id, values)
+    return _back_to_pricing(cid, "ARC rate saved.")
+
+
+@bp.route("/customers/<int:cid>/incentive", methods=["POST"])
+@admin_required_403
+def customer_incentive_settings(cid):
+    _pricing_customer(cid)
+    try:
+        period = _choice("period_type", pricing.PERIOD_TYPES)
+        metric = _choice("metric_type", pricing.METRIC_TYPES)
+    except ValueError as e:
+        return _back_to_pricing(cid, str(e), "error")
+    db.execute("""UPDATE Customers SET VolumeIncentiveActive=?, IncentivePeriodType=?, IncentiveMetricType=?,
+                IncentiveIncludeBranches=? WHERE CustomerID=?""",
+               (1 if request.form.get("incentive_active") else 0, period, metric,
+                1 if request.form.get("include_branches") else 0, cid))
+    return _back_to_pricing(cid, "Volume incentive settings saved.")
+
+
+@bp.route("/customers/<int:cid>/incentive/slabs", methods=["POST"])
+@bp.route("/customers/<int:cid>/incentive/slabs/<int:slab_id>", methods=["POST"])
+@admin_required_403
+def customer_incentive_slab_save(cid, slab_id=None):
+    _pricing_customer(cid)
+    try:
+        values = {"MinThreshold": _number("min_threshold", "Min threshold"),
+                  "MaxThreshold": _number("max_threshold", "Max threshold", required=False),
+                  "RewardType": _choice("reward_type", pricing.REWARD_TYPES),
+                  "RewardValue": _number("reward_value", "Reward value"),
+                  "Status": _choice("status", pricing.ROW_STATUSES)}
+        if values["MaxThreshold"] is not None and values["MaxThreshold"] < values["MinThreshold"]:
+            raise ValueError("Max threshold can't be below Min threshold.")
+        if values["RewardValue"] <= 0:
+            raise ValueError("Reward value must be greater than zero.")
+        if values["RewardType"] == "PercentRebate" and values["RewardValue"] > 100:
+            raise ValueError("A percent rebate can't exceed 100.")
+    except ValueError as e:
+        return _back_to_pricing(cid, str(e), "error")
+    _save_pricing_row("CustomerIncentiveSlabs", cid, slab_id, values)
+    return _back_to_pricing(cid, "Incentive slab saved.")
+
+
+@bp.route("/customers/<int:cid>/incentive/payouts", methods=["POST"])
+@admin_required_403
+def customer_incentive_payout_generate(cid):
+    customer = _pricing_customer(cid)
+    try:
+        on_date = _iso_date("period_date", "Period date")
+        if not on_date:
+            raise ValueError("Pick a date inside the period to pay out.")
+        p = pricing.generate_payout(customer, _incentive_customer_ids(customer), date.fromisoformat(on_date),
+                                    today_str(), (request.form.get("notes") or "").strip(),
+                                    get_current_user()["Username"])
+    except ValueError as e:
+        return _back_to_pricing(cid, str(e), "error")
+    return _back_to_pricing(cid, f"Pending payout of \u20b9{p['earned']:.2f} generated for {p['label']}.")
+
+
+@bp.route("/customers/<int:cid>/incentive/payouts/<int:payout_id>/advance", methods=["POST"])
+@admin_required_403
+def customer_incentive_payout_advance(cid, payout_id):
+    """Pending -> Approved -> Settled, one step per click."""
+    with db.transaction():
+        row = db.query("SELECT Status FROM CustomerIncentivePayouts WHERE Id=? AND CustomerID=?",
+                       (payout_id, cid), one=True)
+        if not row:
+            abort(404)
+        new_status = pricing.PAYOUT_NEXT_STATUS.get(row["Status"])
+        # from_status stops a double-click from jumping two steps.
+        if not new_status or row["Status"] != request.form.get("from_status"):
+            return _back_to_pricing(cid, "That payout has already moved on - nothing changed.", "warning")
+        db.execute("UPDATE CustomerIncentivePayouts SET Status=? WHERE Id=?", (new_status, payout_id))
+    return _back_to_pricing(cid, f"Payout marked {new_status}.")
 
 
 def _customer_group_ids(cid, sub_accounts):

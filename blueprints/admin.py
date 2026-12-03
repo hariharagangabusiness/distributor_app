@@ -9,6 +9,7 @@ import os
 import re
 import uuid
 from core.auth import ACCESS_TABS, ACCESS_TAB_KEYS, ALL_ROLES, CONFIGURABLE_ROLES, admin_required, default_landing_url, get_current_user, get_role_permissions
+from core.customer_pricing import get_arc_rate
 from core.helpers import DEFAULT_LOCATION_WORKING_DAYS, FORM_FIELD_ALWAYS_VISIBLE, FORM_FIELD_MODULES, INDIAN_STATES, LOCATION_TRACKED_ROLES, LOCATION_WEEKDAY_ABBR, MODULE_COLUMNS, STATE_NAME_BY_CODE, UPLOAD_ROOT, _location_working_days, _now_ist, custom_field_attachment_module, direct_sales_today_for_employee, get_company_settings, get_custom_field_defs, get_effective_columns, get_effective_form_fields, save_custom_fields, today_str, upcoming_maintenance
 from datetime import date, datetime
 from flask import flash, jsonify, redirect, render_template, request, send_from_directory, session, url_for
@@ -1325,4 +1326,8 @@ def api_product(pid):
     if not p:
         return jsonify({}), 404
     stock = get_product_stock(pid)
-    return jsonify(dict(cost_price=p["CostPrice"], selling_price=p["SellingPrice"], stock=stock, unit=p["Unit"]))
+    customer_id = request.args.get("customer_id", type=int)
+    rate = get_arc_rate(customer_id, pid, request.args.get("date") or today_str(),
+                        request.args.get("qty", 0, type=float)) if customer_id else None
+    return jsonify(dict(cost_price=p["CostPrice"], selling_price=p["SellingPrice"], stock=stock, unit=p["Unit"],
+                        is_arc=rate is not None, ContractRate=rate))

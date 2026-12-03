@@ -9,6 +9,7 @@ import math
 import re
 
 import db
+from core.customer_pricing import retire_pricing
 
 DEFAULT_RADIUS_METERS = 1.0
 _EMPTY_BACKFILL_FIELDS = ("ContactPerson", "Phone", "Email", "Address", "Latitude", "Longitude",
@@ -138,6 +139,7 @@ def merge_customers(survivor_id, duplicate_id, review_id=None):
         dup = db.query("SELECT * FROM Customers WHERE CustomerID=?", (duplicate_id,), one=True)
         if not surv or not dup:
             raise ValueError("Customer not found.")
+        retire_pricing(duplicate_id)
         tables = [r["name"] for r in db.query("SELECT name FROM sqlite_master WHERE type='table'")]
         for t in tables:
             if t in ("Customers", "CustomerDuplicateReviews"):

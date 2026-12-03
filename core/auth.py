@@ -1,6 +1,6 @@
 """Current-user lookup, admin gate and per-tab role access control."""
 import db
-from flask import flash, g, redirect, session, url_for
+from flask import abort, flash, g, redirect, session, url_for
 from functools import wraps
 
 
@@ -28,6 +28,17 @@ def admin_required(view_func):
         if not user or user["Role"] != "Admin":
             flash("That page is only available to Admin accounts.", "error")
             return redirect(url_for("dashboard"))
+        return view_func(*args, **kwargs)
+    return wrapper
+
+
+def admin_required_403(view_func):
+    """Like admin_required, but a non-Admin gets a hard 403 instead of a redirect."""
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        user = get_current_user()
+        if not user or user["Role"] != "Admin":
+            abort(403)
         return view_func(*args, **kwargs)
     return wrapper
 

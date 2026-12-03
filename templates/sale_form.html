@@ -216,6 +216,7 @@
     <td data-col="qty" {% if not line_fields['qty'].visible %}hidden{% endif %}><input type="number" step="0.01" name="qty[]" class="form-control qty-input" style="width:80px" required></td>
     <td data-col="unit_price" {% if not line_fields['unit_price'].visible %}hidden{% endif %}><input type="number" step="0.01" name="unit_price[]" class="form-control price-input" style="width:90px" required>
       <div class="scheme-hint small text-info" style="display:none"></div>
+      <span class="badge text-bg-info arc-badge" style="display:none" title="Annual Rate Contract price">ARC</span>
     </td>
     <td data-col="discount_amount" {% if not line_fields['discount_amount'].visible %}hidden{% endif %}><input type="number" step="0.01" name="discount_amount[]" class="form-control discount-input" style="width:90px" value="0"></td>
     <td class="taxable-cell align-middle">0.00</td>
@@ -305,6 +306,7 @@ function selectCustomer(c) {
   if (c.StateCode) posSelect.value = c.StateCode;
   hideCustomerResults();
   checkCustomerDue(c.CustomerID);
+  scheduleArc();
   recalc();
 }
 
@@ -399,6 +401,7 @@ if (customerSearchInput) {
     // customer" typed name again unless a fresh match is picked from the list.
     customerIdInput.value = '';
     checkCustomerDue('');
+    scheduleArc();
     const q = customerSearchInput.value.trim();
     customerNameInput.value = customerSearchInput.value;
     if (customerSearchTimer) clearTimeout(customerSearchTimer);
@@ -440,7 +443,9 @@ function addLine(prefill) {
     row.querySelector('.qty-input').value = prefill.qty;
     row.querySelector('.price-input').value = prefill.unit_price;
     row.querySelector('.discount-input').value = prefill.discount_amount || 0;
+    if (isAdmin) row.dataset.keepPrice = '1';  // opening a saved sale must not rewrite an Admin's price
   }
+  scheduleArc();
   recalc();
 }
 
@@ -463,13 +468,71 @@ function wireRow(row) {
     row.querySelector('.hsn-cell').textContent = opt.dataset.hsn || '-';
     row.querySelector('.gst-cell').textContent = (opt.dataset.gst || 0) + '%';
     row.dataset.gst = opt.dataset.gst || 0;
+    delete row.dataset.keepPrice;
+    row.dataset.arc = '';
+    showArc(row, false);
+    scheduleArc();
     recalc();
   });
-  qty.addEventListener('input', recalc);
+  qty.addEventListener('input', () => { recalc(); scheduleArc(); });
   price.addEventListener('input', recalc);
   discount.addEventListener('input', recalc);
-  row.querySelector('.remove-line').addEventListener('click', () => { row.remove(); recalc(); });
+  row.querySelector('.remove-line').addEventListener('click', () => { row.remove(); recalc(); scheduleArc(); });
 }
+
+// ARC (contract) rates: fill the price for the picked customer + product + date + quantity, and lock
+// it for non-Admins. The server enforces the same lock on save.
+const isAdmin = {{ 'true' if current_user and current_user.Role == 'Admin' else 'false' }};
+const saleDateInput = document.querySelector('input[name="sale_date"]');
+let arcTimer = null, arcRequest = 0;
+
+function scheduleArc() {
+  clearTimeout(arcTimer);
+  arcRequest++;  // answers still in flight are for the old inputs
+  arcTimer = setTimeout(refreshArc, 250);
+}
+
+function showArc(row, on) {
+  row.querySelector('.price-input').readOnly = on && !isAdmin;
+  row.querySelector('.arc-badge').style.display = on ? '' : 'none';
+}
+
+function applyArc(row, rate) {
+  const price = row.querySelector('.price-input');
+  const was = row.dataset.arc || '';
+  const now = rate === null ? '' : String(rate);
+  if (rate !== null) {
+    // An Admin's override stays put until the applicable rate itself changes.
+    if (!isAdmin || (now !== was && !row.dataset.keepPrice)) price.value = rate;
+  } else if (was && Number(price.value) === Number(was)) {
+    const opt = row.querySelector('.prod-select').selectedOptions[0];
+    price.value = opt.dataset.schemePrice || opt.dataset.price || 0;
+  }
+  delete row.dataset.keepPrice;
+  row.dataset.arc = now;
+  showArc(row, rate !== null);
+  recalc();
+}
+
+function refreshArc() {
+  const request = arcRequest;
+  const rows = Array.from(body.querySelectorAll('tr')).filter(r => r.querySelector('.prod-select').value);
+  const totals = {};
+  rows.forEach(r => {
+    const pid = r.querySelector('.prod-select').value;
+    totals[pid] = (totals[pid] || 0) + (parseFloat(r.querySelector('.qty-input').value) || 0);
+  });
+  rows.forEach(row => {
+    const pid = row.querySelector('.prod-select').value;
+    if (!customerIdInput.value) return applyArc(row, null);
+    const query = new URLSearchParams({customer_id: customerIdInput.value, date: saleDateInput.value, qty: totals[pid]});
+    fetch(`/api/product/${pid}?${query}`)
+      .then(r => r.json())
+      .then(d => { if (request === arcRequest) applyArc(row, d.is_arc ? d.ContractRate : null); })
+      .catch(() => {});
+  });
+}
+if (saleDateInput) saleDateInput.addEventListener('change', scheduleArc);
 
 function recalc() {
   let taxableSum = 0, cgstSum = 0, sgstSum = 0, igstSum = 0, discountSum = 0;

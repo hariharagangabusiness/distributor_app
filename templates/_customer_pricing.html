@@ -1,0 +1,93 @@
+{# ARC pricing and volume incentives for one customer. Forms render for Admins only; the routes enforce it. #}
+{% set cid = customer.CustomerID %}
+<div id="pricing" class="mt-3">
+  <div class="mb-2">
+    <span class="badge {{ 'text-bg-success' if customer.ArcActive else 'text-bg-secondary' }}">{{ 'ARC Active' if customer.ArcActive else 'ARC Inactive' }}</span>
+    <span class="badge {{ 'text-bg-success' if customer.VolumeIncentiveActive else 'text-bg-secondary' }}">{{ 'Incentive Active' if customer.VolumeIncentiveActive else 'Incentive Inactive' }}</span>
+  </div>
+{% if pricing.is_admin %}
+<div class="card mb-3"><div class="card-body">
+  <h5>ARC Pricing</h5>
+  <form method="post" action="{{ url_for('customer_arc_settings', cid=cid) }}" class="d-flex gap-3 align-items-center mb-3">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="form-check"><input type="checkbox" class="form-check-input" name="arc_active" {% if customer.ArcActive %}checked{% endif %}> ARC pricing active</label>
+    <button class="btn btn-sm btn-brand">Save</button>
+  </form>
+  {% for r in pricing.rates + [none] %}
+  <form method="post" action="{{ url_for('customer_arc_rate_save', cid=cid, rate_id=r.Id) if r else url_for('customer_arc_rate_save', cid=cid) }}" class="row g-2 align-items-end border-top pt-2 mb-2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="col-md-3"><label class="form-label small">{{ 'Product' if r else 'Add rate for product' }}</label>
+      {% if r %}<input class="form-control form-control-sm" value="{{ r.ProductName }}" disabled aria-label="Product">
+      {% else %}<select name="product_id" class="form-select form-select-sm" required aria-label="Product"><option value="">-- select --</option>
+        {% for p in pricing.products %}<option value="{{ p.ProductID }}">{{ p.ProductName }} (std {{ p.SellingPrice }})</option>{% endfor %}</select>{% endif %}</div>
+    <div class="col-md-2"><label class="form-label small">Contract rate</label><input type="number" step="0.01" min="0.01" name="contract_rate" class="form-control form-control-sm" value="{{ r.ContractRate if r else '' }}" required aria-label="Contract rate"></div>
+    <div class="col-md-1"><label class="form-label small">Min qty</label><input type="number" step="0.01" min="0" name="min_qty" class="form-control form-control-sm" value="{{ r.MinQty if r else 0 }}" aria-label="Minimum quantity"></div>
+    <div class="col-md-2"><label class="form-label small">Valid from</label><input type="date" name="valid_from" class="form-control form-control-sm" value="{{ (r.ValidFrom or '') if r else '' }}" aria-label="Valid from"></div>
+    <div class="col-md-2"><label class="form-label small">Valid to</label><input type="date" name="valid_to" class="form-control form-control-sm" value="{{ (r.ValidTo or '') if r else '' }}" aria-label="Valid to"></div>
+    <div class="col-md-2"><label class="form-label small">Status</label><select name="status" class="form-select form-select-sm" aria-label="Status">{% for v in pricing.row_statuses %}<option {% if r and r.Status == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+    <div class="col-md-10"><input name="notes" class="form-control form-control-sm" placeholder="Notes" value="{{ (r.Notes or '') if r else '' }}" aria-label="Notes"></div>
+    <div class="col-md-2"><button class="btn btn-sm btn-outline-secondary w-100">{{ 'Update' if r else 'Add rate' }}</button></div>
+  </form>
+  {% endfor %}
+</div></div>
+
+<div class="card mb-3"><div class="card-body">
+  <h5>Volume-Based Incentives</h5>
+  <form method="post" action="{{ url_for('customer_incentive_settings', cid=cid) }}" class="row g-2 align-items-end mb-3">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="col-md-3"><label class="form-check"><input type="checkbox" class="form-check-input" name="incentive_active" {% if customer.VolumeIncentiveActive %}checked{% endif %}> Volume incentive active</label></div>
+    <div class="col-md-2"><label class="form-label small">Period</label><select name="period_type" class="form-select form-select-sm" aria-label="Period">{% for v in pricing.period_types %}<option {% if customer.IncentivePeriodType == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+    <div class="col-md-2"><label class="form-label small">Measured on</label><select name="metric_type" class="form-select form-select-sm" aria-label="Metric">{% for v in pricing.metric_types %}<option {% if customer.IncentiveMetricType == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+    <div class="col-md-3"><label class="form-check"><input type="checkbox" class="form-check-input" name="include_branches" {% if customer.IncentiveIncludeBranches %}checked{% endif %}> Include sub-accounts</label></div>
+    <div class="col-md-2"><button class="btn btn-sm btn-brand w-100">Save</button></div>
+  </form>
+
+  {% set p = pricing.progress %}
+  {% if p %}
+  <div class="alert alert-info" id="incentive-progress">
+    <div><strong>Current period {{ p.label }}</strong> ({{ p.start|dmy }} to {{ p.end|dmy }})</div>
+    <div>Current Period Volume: <strong>{% if p.metric == 'Turnover' %}{{ p.achieved|inr }}{% else %}{{ p.achieved }} units{% endif %}</strong></div>
+    <div>Qualified Slab: <strong>{% if p.slab %}from {{ p.slab.MinThreshold }}{% if p.slab.MaxThreshold is not none %} to {{ p.slab.MaxThreshold }}{% endif %} ({{ p.slab.RewardType }} {{ p.slab.RewardValue }}){% else %}none{% endif %}</strong></div>
+    <div>Accrued Incentive: <strong>{{ p.earned|inr }}</strong></div>
+    <div>{% if p.next_slab %}Needed to reach next slab: <strong>{% if p.metric == 'Turnover' %}{{ p.gap|inr }}{% else %}{{ p.gap }} units{% endif %}</strong>{% else %}No higher slab.{% endif %}</div>
+  </div>
+  {% endif %}
+
+  <h6>Slabs</h6>
+  {% for s in pricing.slabs + [none] %}
+  <form method="post" action="{{ url_for('customer_incentive_slab_save', cid=cid, slab_id=s.Id) if s else url_for('customer_incentive_slab_save', cid=cid) }}" class="row g-2 align-items-end border-top pt-2 mb-2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="col-md-2"><label class="form-label small">Min</label><input type="number" step="0.01" min="0" name="min_threshold" class="form-control form-control-sm" value="{{ s.MinThreshold if s else '' }}" required aria-label="Min threshold"></div>
+    <div class="col-md-2"><label class="form-label small">Max (blank = none)</label><input type="number" step="0.01" min="0" name="max_threshold" class="form-control form-control-sm" value="{{ s.MaxThreshold if s and s.MaxThreshold is not none else '' }}" aria-label="Max threshold"></div>
+    <div class="col-md-3"><label class="form-label small">Reward type</label><select name="reward_type" class="form-select form-select-sm" aria-label="Reward type">{% for v in pricing.reward_types %}<option {% if s and s.RewardType == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+    <div class="col-md-2"><label class="form-label small">Value (%, ₹/unit or ₹)</label><input type="number" step="0.01" min="0.01" name="reward_value" class="form-control form-control-sm" value="{{ s.RewardValue if s else '' }}" required aria-label="Reward value"></div>
+    <div class="col-md-2"><label class="form-label small">Status</label><select name="status" class="form-select form-select-sm" aria-label="Status">{% for v in pricing.row_statuses %}<option {% if s and s.Status == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></div>
+    <div class="col-md-1"><button class="btn btn-sm btn-outline-secondary w-100">{{ 'Update' if s else 'Add' }}</button></div>
+  </form>
+  {% endfor %}
+
+  <h6 class="mt-3">Payouts</h6>
+  {% if customer.VolumeIncentiveActive %}
+  <form method="post" action="{{ url_for('customer_incentive_payout_generate', cid=cid) }}" class="row g-2 align-items-end mb-2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="col-md-3"><label class="form-label small">Any date in a finished period</label><input type="date" name="period_date" class="form-control form-control-sm" max="{{ pricing.today }}" required aria-label="Period date"></div>
+    <div class="col-md-6"><input name="notes" class="form-control form-control-sm" placeholder="Notes" aria-label="Payout notes"></div>
+    <div class="col-md-3"><button class="btn btn-sm btn-outline-secondary w-100">Generate payout</button></div>
+  </form>
+  {% endif %}
+  <div class="table-responsive"><table class="table table-sm">
+    <thead><tr><th>Period</th><th>Volume</th><th>Earned</th><th>Status</th><th>Notes</th><th></th></tr></thead>
+    <tbody>
+    {% for pay in pricing.payouts %}
+      <tr><td>{{ pay.PeriodLabel }}</td><td>{{ pay.AchievedVolume }}</td><td>{{ pay.EarnedAmount|inr }}</td><td>{{ pay.Status }}</td><td>{{ pay.Notes or '' }}</td>
+        <td>{% if pricing.next_status.get(pay.Status) %}
+          <form method="post" action="{{ url_for('customer_incentive_payout_advance', cid=cid, payout_id=pay.Id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="from_status" value="{{ pay.Status }}">
+            <button class="btn btn-sm btn-outline-secondary">Mark {{ pricing.next_status[pay.Status] }}</button></form>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="6" class="text-muted">No payouts yet.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</div></div>
+{% endif %}
+</div>
