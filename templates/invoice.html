@@ -39,7 +39,11 @@
   .signed-bill img { max-width: 180px; max-height: 180px; margin: 8px 0 4px; border: 1px solid #999; }
   .signed-bill form { margin-top: 8px; }
   .signed-bill input { max-width: 100%; }
+  .signed-bill [hidden] { display: none; }
+  .signed-bill button { padding: 8px 14px; margin: 6px 6px 0 0; cursor: pointer; }
+  .signed-bill video, .signed-bill #camPreview { display: block; width: 100%; max-width: 480px; max-height: 70vh; background: #000; object-fit: contain; }
   .signed-bill .msg { margin-bottom: 8px; color: #0a7a2f; }
+  .signed-bill .msg:empty { display: none; }
   .signed-bill .msg.error { color: #b00020; }
   @media print {
     body { background: #fff; padding: 0; }
@@ -78,12 +82,119 @@
     <div>Uploaded {{ sale.SignedBillUploadedAt }}</div>
   </div>
   {% endif %}
-  <form method="post" action="{{ url_for('sale_signed_bill_upload', sid=sale.SaleID) }}" enctype="multipart/form-data">
+  <div id="camStart"><button type="button" id="camOpen">📷 {{ 'Retake Photo' if sale.SignedBillPath else 'Open Camera' }}</button></div>
+  <div id="camLive" hidden>
+    <video id="camVideo" autoplay playsinline muted></video>
+    <div>
+      <button type="button" id="camCapture">Capture Photo</button>
+      <button type="button" id="camSwitch" hidden>Switch Camera</button>
+      <button type="button" id="camCancel">Cancel</button>
+    </div>
+  </div>
+  <div id="camReview" hidden>
+    <img id="camPreview" alt="Captured photo, not yet saved">
+    <div>
+      <button type="button" id="camSave">Save Signed Bill</button>
+      <button type="button" id="camRetake">Retake</button>
+    </div>
+  </div>
+  <div id="camStatus" class="msg error" role="status"></div>
+  {# Shown by the script only when the live camera can't be used. #}
+  <form id="camFallback" hidden method="post" action="{{ url_for('sale_signed_bill_upload', sid=sale.SaleID) }}" enctype="multipart/form-data">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="file" name="signed_bill" accept="image/*" capture="environment" required aria-label="Signed bill photo">
     <button type="submit">{{ 'Replace Photo' if sale.SignedBillPath else 'Upload Photo' }}</button>
   </form>
 </div>
+<script>
+(function () {
+  var el = function (id) { return document.getElementById(id); };
+  var video = el('camVideo'), status = el('camStatus');
+  var stream = null, blob = null, cameras = [], request = 0;
+
+  function show(id) {
+    ['camStart', 'camLive', 'camReview'].forEach(function (x) { el(x).hidden = x !== id; });
+  }
+  function stop() {
+    request++;  // a getUserMedia call still waiting on the permission prompt is now stale
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+    stream = null;
+    video.srcObject = null;
+  }
+  function fallback(why) {
+    stop();
+    show(null);
+    status.textContent = why + ' Choose or take a photo below instead.';
+    el('camFallback').hidden = false;
+  }
+  function start(deviceId) {
+    stop();
+    status.textContent = '';
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      return fallback('Live camera is not available in this browser (it needs HTTPS).');
+    }
+    var mine = request;
+    show('camLive');
+    navigator.mediaDevices.getUserMedia({
+      video: deviceId ? { deviceId: { exact: deviceId } }
+                      : { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false
+    }).then(function (s) {
+      if (mine !== request) { s.getTracks().forEach(function (t) { t.stop(); }); return; }
+      stream = s;
+      video.srcObject = s;
+      return navigator.mediaDevices.enumerateDevices().then(function (list) {
+        cameras = list.filter(function (d) { return d.kind === 'videoinput'; });
+        el('camSwitch').hidden = cameras.length < 2;
+      });
+    }).catch(function (err) {
+      if (mine !== request) return;
+      fallback(err.name === 'NotAllowedError' ? 'Camera permission was denied.' : 'Could not open the camera.');
+    });
+  }
+
+  el('camOpen').onclick = el('camRetake').onclick = function () { start(); };
+  el('camCancel').onclick = function () { stop(); show('camStart'); };
+  el('camSwitch').onclick = function () {
+    if (!stream) return;
+    var current = stream.getVideoTracks()[0].getSettings().deviceId;
+    var i = cameras.findIndex(function (d) { return d.deviceId === current; });
+    start(cameras[(i + 1) % cameras.length].deviceId);
+  };
+  el('camCapture').onclick = function () {
+    if (!stream || !video.videoWidth) return;  // first frame not ready yet
+    var canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext('2d').drawImage(video, 0, 0);
+    stop();
+    canvas.toBlob(function (b) {
+      if (!b) return fallback('Could not capture the photo.');
+      blob = b;
+      URL.revokeObjectURL(el('camPreview').src);
+      el('camPreview').src = URL.createObjectURL(b);
+      show('camReview');
+    }, 'image/jpeg', 0.9);
+  };
+  el('camSave').onclick = function () {
+    var button = this, data = new FormData();
+    data.append('signed_bill', blob, 'signed_bill.jpg');
+    button.disabled = true;
+    status.textContent = 'Saving…';
+    // redirect: 'manual' leaves the server's flash message unread, so the reload below shows it.
+    fetch({{ url_for('sale_signed_bill_upload', sid=sale.SaleID)|tojson }}, {
+      method: 'POST', body: data, redirect: 'manual', headers: { 'X-CSRFToken': {{ csrf_token()|tojson }} }
+    }).then(function (r) {
+      if (r.type !== 'opaqueredirect') throw new Error(r.status);
+      location.replace({{ url_for('sale_invoice', sid=sale.SaleID)|tojson }});
+    }).catch(function () {
+      button.disabled = false;
+      status.textContent = 'Could not save the photo. Check your connection, reload the page if it keeps failing.';
+    });
+  };
+  window.addEventListener('pagehide', function () { stop(); show('camStart'); });
+})();
+</script>
 
 <div class="sheet">
   <h1>TAX INVOICE</h1>
