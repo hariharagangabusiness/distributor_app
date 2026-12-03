@@ -43,7 +43,7 @@ class SignedBillTests(DBTestCase):
             self.assertIsNotNone(self.row()["SignedBillUploadedAt"])
             self.assertIn(f"/sales/{self.sid}/signed-bill/image".encode(), page)
             self.assertIn(b'capture="environment"', page)
-        self.assertIn(b"Signed bill attached", self.c.get("/sales").data)
+        self.assertIn(b'title="View Signed Bill"', self.c.get("/sales").data)
         self.assertIn(b"INV-1", self.c.get("/sales?filter=signed").data)
         self.assertNotIn(b"INV-1", self.c.get("/sales?filter=unsigned").data)
 
@@ -76,3 +76,21 @@ class SignedBillTests(DBTestCase):
 
     def test_no_photo_means_404(self):
         self.assertEqual(self.c.get(f"/sales/{self.sid}/signed-bill/image").status_code, 404)
+
+    def test_sales_list_links_image_only_on_rows_with_a_bill(self):
+        other = db.execute("INSERT INTO Sales (InvoiceNumber, CustomerID, SaleDate) VALUES ('INV-2',?,'2026-11-10')",
+                           (self.make_customer("Other"),))
+        self.upload()
+        page = self.c.get("/sales").data.decode()
+        link = (f'href="/sales/{self.sid}/signed-bill/image" class="badge badge-ok" '
+                'target="_blank" rel="noopener" title="View Signed Bill"')
+        self.assertIn(link, page)
+        self.assertNotIn(f"/sales/{other}/signed-bill/image", page)
+
+    def test_invoice_renders_live_camera_controls(self):
+        page = self.c.get(f"/sales/{self.sid}/invoice").data.decode()
+        for text in ("Open Camera", '<video id="camVideo" autoplay playsinline', "Capture Photo", "Switch Camera",
+                     "Save Signed Bill", "getUserMedia", "X-CSRFToken", '<form id="camFallback" hidden'):
+            self.assertIn(text, page)
+        self.upload()
+        self.assertIn("Retake Photo", self.c.get(f"/sales/{self.sid}/invoice").data.decode())

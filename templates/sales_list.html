@@ -51,7 +51,7 @@
     <tbody>
       {% for s in sales %}
       <tr>
-        <td data-col="invoice_number" data-label="Invoice #" data-key-field="primary">{{ s.InvoiceNumber }}{% if s.SignedBillPath %} <a href="{{ url_for('sale_invoice', sid=s.SaleID) }}" class="badge badge-ok" title="Signed bill attached"><i class="bi bi-paperclip"></i> Signed</a>{% endif %}</td>
+        <td data-col="invoice_number" data-label="Invoice #" data-key-field="primary">{{ s.InvoiceNumber }}{% if s.SignedBillPath %} <a href="{{ url_for('sale_signed_bill_image', sid=s.SaleID) }}" class="badge badge-ok" target="_blank" rel="noopener" title="View Signed Bill" aria-label="View Signed Bill"><i class="bi bi-camera"></i> Signed</a>{% endif %}</td>
         <td data-col="customer" data-label="Customer" data-key-field="secondary">{{ s.CustomerName }}{% if s.IsUnassignedBucket %} <span class="badge text-bg-warning">Unassigned</span>{% endif %}</td>
         <td data-col="date" data-label="Date">{{ s.SaleDate|dmy }}</td><td data-col="status" data-label="Status">{{ s.Status }}</td>
         <td data-col="payment" data-label="Payment" data-key-field="meta">{% if s.PaymentStatus=='Paid' %}<span class="badge badge-ok">Paid</span>
