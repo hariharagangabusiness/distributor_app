@@ -48,7 +48,61 @@ CREATE TABLE IF NOT EXISTS Customers (
                                -- account. Kept a flat 2-level hierarchy: a customer that already has
                                -- a ParentCustomerID can't itself be a parent, and a parent with
                                -- children can't be assigned a parent (enforced in app.py, not SQL).
+    ArcActive             INTEGER DEFAULT 0,  -- 1 = CustomerArcRates apply on this customer's sales
+    VolumeIncentiveActive INTEGER DEFAULT 0,  -- 1 = CustomerIncentiveSlabs are evaluated
+    IncentivePeriodType   TEXT DEFAULT 'Monthly',  -- Monthly | Quarterly | Annual (April-March)
+    IncentiveMetricType   TEXT DEFAULT 'Turnover', -- Turnover (pre-GST) | Quantity
+    IncentiveIncludeBranches INTEGER DEFAULT 0,    -- 1 = sub-accounts' sales count too
     FOREIGN KEY (ParentCustomerID) REFERENCES Customers(CustomerID)
+);
+
+-- Customer-level Annual Rate Contract pricing and volume incentives (Admin-managed, Customer page).
+CREATE TABLE IF NOT EXISTS CustomerArcRates (
+    Id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    CustomerID      INTEGER NOT NULL,
+    ProductID       INTEGER NOT NULL,
+    ContractRate    REAL NOT NULL,
+    MinQty          REAL DEFAULT 0,
+    ValidFrom       TEXT,               -- NULL = no start limit
+    ValidTo         TEXT,               -- NULL = no end limit
+    Status          TEXT DEFAULT 'Active',
+    Notes           TEXT,
+    CreatedBy       TEXT,
+    CreatedAt       TEXT,
+    UpdatedAt       TEXT,
+    FOREIGN KEY (CustomerID) REFERENCES Customers(CustomerID),
+    FOREIGN KEY (ProductID) REFERENCES Products(ProductID)
+);
+CREATE INDEX IF NOT EXISTS idx_customer_arc_rates ON CustomerArcRates(CustomerID, ProductID, Status);
+
+CREATE TABLE IF NOT EXISTS CustomerIncentiveSlabs (
+    Id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    CustomerID      INTEGER NOT NULL,
+    MinThreshold    REAL NOT NULL,
+    MaxThreshold    REAL,               -- NULL = no upper limit
+    RewardType      TEXT NOT NULL,      -- PercentRebate | PerUnitAmount | FlatBonus
+    RewardValue     REAL NOT NULL,
+    Status          TEXT DEFAULT 'Active',
+    CreatedBy       TEXT,
+    CreatedAt       TEXT,
+    FOREIGN KEY (CustomerID) REFERENCES Customers(CustomerID)
+);
+CREATE INDEX IF NOT EXISTS idx_customer_incentive_slabs ON CustomerIncentiveSlabs(CustomerID, Status);
+
+CREATE TABLE IF NOT EXISTS CustomerIncentivePayouts (
+    Id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    CustomerID      INTEGER NOT NULL,
+    PeriodLabel     TEXT,
+    PeriodStart     TEXT,
+    PeriodEnd       TEXT,
+    AchievedVolume  REAL,
+    SlabID          INTEGER,
+    EarnedAmount    REAL,
+    Status          TEXT DEFAULT 'Pending',  -- Pending | Approved | Settled
+    Notes           TEXT,
+    CreatedBy       TEXT,
+    CreatedAt       TEXT,
+    FOREIGN KEY (CustomerID) REFERENCES Customers(CustomerID)
 );
 
 CREATE TABLE IF NOT EXISTS Products (
