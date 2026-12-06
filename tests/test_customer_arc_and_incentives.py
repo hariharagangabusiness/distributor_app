@@ -28,7 +28,8 @@ class Base(DBTestCase):
         return {"customer_id": str(self.cust), "customer_name": "Head Office", "sale_date": sale_date,
                 "status": "Completed", "payment_status": "Unpaid", "place_of_supply_code": "36",
                 "product_id[]": [str(self.prod)] * len(qtys), "qty[]": [str(q) for q in qtys],
-                "unit_price[]": [str(price)] * len(qtys), "discount_amount[]": ["0"] * len(qtys)}
+                "unit_price[]": [str(price)] * len(qtys), "discount_amount[]": ["0"] * len(qtys),
+                "edit_reason": "test"}
 
     def prices(self):
         return [r["UnitPrice"] for r in db.query(

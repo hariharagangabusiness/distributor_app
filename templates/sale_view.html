@@ -53,6 +53,33 @@
   </form>
 </div></div>
 {% endif %}
+{% if edit_history %}
+<div class="card mb-3">
+  <div class="card-header">Edit History ({{ edit_history|length }})</div>
+  <div class="table-responsive">
+  <table class="table mb-0 table-sm">
+    <thead><tr><th>When (IST)</th><th>Who</th><th>Reason</th><th>Changes</th></tr></thead>
+    <tbody>
+    {% for e in edit_history %}
+    <tr>
+      <td>{{ e.EditedAt }}</td>
+      <td>{{ e.EditedByUsername or '-' }}
+        {% if e.IsReconciledOverride %}<br><span class="badge text-bg-danger">Reconciled override &middot; Stock Issue #{{ e.StockIssueID }}</span>{% endif %}</td>
+      <td>{{ e.EditReason }}</td>
+      <td>
+        {% for k, v in e.changes.get('header', {}).items() %}<div><strong>{{ k }}:</strong> {{ v[0] if v[0] is not none else '-' }} &rarr; {{ v[1] if v[1] is not none else '-' }}</div>{% endfor %}
+        {% for n, v in e.changes.get('lines', {}).items() %}<div><strong>{{ n }}:</strong>
+          {% if v[0] %}{{ v[0].qty }} &times; {{ v[0].rate }} (disc {{ v[0].discount }}){% else %}-{% endif %} &rarr;
+          {% if v[1] %}{{ v[1].qty }} &times; {{ v[1].rate }} (disc {{ v[1].discount }}){% else %}removed{% endif %}</div>{% endfor %}
+        {% if not e.changes.get('header') and not e.changes.get('lines') %}<span class="text-muted">No field changes</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endif %}
 {% if payments %}
 <div class="card mb-3">
   <div class="card-header">Payment History ({{ payments|length }})</div>

@@ -17,6 +17,11 @@
   invoice was already handed to the customer, reprint it after saving so it matches.
 </div>
 {% endif %}
+{% if reconciled_override_issue_id %}
+<div class="alert alert-danger"><strong>Reconciled stock:</strong> this sale is tied to Stock Issue
+  #{{ reconciled_override_issue_id }}, which is already Reconciled. As Admin you may still edit it - quantity
+  changes are applied to that issue's Qty Sold and expected amount, and the edit is logged on both records.</div>
+{% endif %}
 {# Populated/shown by checkCustomerDue() in the script below, whenever the selected customer
    has any positive outstanding balance (same definition as the Accounts Receivable report). #}
 <div id="customer-due-warning" class="alert alert-danger" style="display:none"></div>
@@ -192,6 +197,13 @@
     <div class="col-md-6" style="{{ fstyle('notes', header_fields) }}"><label class="form-label">Notes</label>
       <input name="notes" class="form-control" value="{{ sale.Notes if sale else '' }}"></div>
   </div>
+
+  {% if sale %}
+  <div class="row g-3 mb-3">
+    <div class="col-md-6"><label class="form-label">Edit Reason <span class="text-danger">*</span></label>
+      <input name="edit_reason" class="form-control" required maxlength="500" placeholder="Why is this sale being changed?"></div>
+  </div>
+  {% endif %}
 
   <div class="d-flex gap-2 hig-savebar">
     <button type="submit" class="btn btn-brand">Save Sale</button>

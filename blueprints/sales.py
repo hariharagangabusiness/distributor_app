@@ -1,6 +1,7 @@
 """sales routes."""
 import bulk_import
 import db
+import json
 import os
 from core import customer_dupes
 from core.auth import admin_required, get_current_user
@@ -475,6 +476,32 @@ def _sale_inventory_unchanged(existing, status, employee_id, sale_date, lines):
     return stored == submitted
 
 
+def _sale_snapshot(sid):
+    """Header + totals + per-product lines of a sale as plain values, for the Edit History diff."""
+    h = db.query("""SELECT s.CustomerID, c.CustomerName, s.SaleDate, s.Status, s.PaymentStatus, s.PaymentDueDate, s.Notes,
+                  s.EmployeeID, s.CashAmount, s.BankAmount, s.PlaceOfSupplyStateCode, s.ReverseCharge,
+                  s.TaxableAmount, s.CGSTAmount, s.SGSTAmount, s.IGSTAmount, s.TotalAmount
+                  FROM Sales s JOIN Customers c ON c.CustomerID=s.CustomerID WHERE s.SaleID=?""", (sid,), one=True)
+    lines = {}
+    for r in db.query("""SELECT p.ProductName, sl.Qty, sl.UnitPrice, sl.DiscountAmount FROM SalesLines sl
+                       JOIN Products p ON p.ProductID=sl.ProductID WHERE sl.SaleID=?""", (sid,)):
+        q = lines.setdefault(r["ProductName"], {"qty": 0})
+        q["qty"] = round(q["qty"] + r["Qty"], 4)
+        q["rate"] = r["UnitPrice"]
+        q["discount"] = round(q.get("discount", 0) + (r["DiscountAmount"] or 0), 2)
+    return {"header": {k: h[k] for k in h.keys() if k != "CustomerID"}, "lines": lines}
+
+
+def _sale_diff(before, after):
+    """{'header': {field: [old, new]}, 'lines': {product: [old|None, new|None]}} - only what changed."""
+    hdr = {k: [before["header"][k], after["header"][k]] for k in after["header"]
+           if before["header"][k] != after["header"][k]}
+    names = set(before["lines"]) | set(after["lines"])
+    lns = {n: [before["lines"].get(n), after["lines"].get(n)] for n in sorted(names)
+           if before["lines"].get(n) != after["lines"].get(n)}
+    return {"header": hdr, "lines": lns}
+
+
 @bp.route("/sales/<int:sid>/edit", methods=["GET", "POST"])
 @admin_required
 def sale_edit(sid):
@@ -486,8 +513,17 @@ def sale_edit(sid):
         flash("Sale not found.", "error")
         return redirect(url_for("sales_list"))
 
+    user = get_current_user()
+    is_admin = bool(user and user["Role"] == "Admin")
+    reconciled_issue_id = locked_issue_for_sale(sid)
+
     if request.method == "POST":
         f = request.form
+        edit_reason = (f.get("edit_reason") or "").strip()
+        if not edit_reason:
+            flash("Edit Reason is required - nothing was saved. Say why this sale is being changed.", "error")
+            return redirect(url_for("sale_edit", sid=sid))
+        before = _sale_snapshot(sid)
         product_ids = request.form.getlist("product_id[]")
         qtys = request.form.getlist("qty[]")
         prices = request.form.getlist("unit_price[]")
@@ -516,8 +552,9 @@ def sale_edit(sid):
         employee_id = int(f["employee_id"]) if f.get("employee_id") else None
 
         try:
-            locked_issue_id = locked_issue_for_sale(sid)
-            if locked_issue_id and _sale_inventory_unchanged(existing, f["status"], employee_id, f["sale_date"], lines):
+            locked_issue_id = reconciled_issue_id
+            override = bool(locked_issue_id and is_admin)
+            if locked_issue_id and not override and _sale_inventory_unchanged(existing, f["status"], employee_id, f["sale_date"], lines):
                 # Locked by a Reconciled Stock Issue, but nothing inventory-affecting is changing:
                 # allow only the safe metadata (Notes, Due Date) and reject anything else.
                 if (existing["CustomerID"] != customer_id or existing["PaymentStatus"] != f["payment_status"]
@@ -538,12 +575,24 @@ def sale_edit(sid):
                     amount_received=amount_received, notes=f.get("notes", ""),
                     place_of_supply_code=place_of_supply_code, lines=lines,
                     reverse_charge=bool(f.get("reverse_charge")), invoice_no=existing["InvoiceNumber"], sale_id=sid,
-                    employee_id=employee_id, cash_amount=cash_amount, bank_amount=bank_amount)
+                    employee_id=employee_id, cash_amount=cash_amount, bank_amount=bank_amount,
+                    override_issue_id=locked_issue_id if override else None)
         except SaleStockIssueLockedError as e:
             log_stock_issue_change(e.issue_id, "Blocked Edit Attempt", f"Invoice {existing['InvoiceNumber']}",
                                     None, "edit blocked - this Stock Issue is Reconciled")
             flash(locked_sale_message(e.issue_id, "edit"), "error")
             return redirect(url_for("sale_edit", sid=sid))
+        changes = _sale_diff(before, _sale_snapshot(sid))
+        with db.transaction():
+            db.execute("""INSERT INTO SaleEditLog (SaleID, EditedByUserID, EditedByUsername, EditedAt, EditReason,
+                        IsReconciledOverride, StockIssueID, ChangesJSON) VALUES (?,?,?,?,?,?,?,?)""",
+                       (sid, user["UserID"] if user else None, user["Username"] if user else None,
+                        _now_ist().strftime("%Y-%m-%d %H:%M:%S"), edit_reason, 1 if override else 0,
+                        locked_issue_id if override else None, json.dumps(changes, default=str)))
+            if override:
+                log_stock_issue_change(locked_issue_id, "Reconciled Sale Edited (Admin)",
+                                       f"Invoice {existing['InvoiceNumber']}", None,
+                                       f"{edit_reason} | lines changed: {json.dumps(changes['lines'], default=str)}")
         save_custom_fields("Sale", sid, f)
         log_sale_location(sid, get_current_user(), f.get("sale_lat"), f.get("sale_lng"), f.get("sale_accuracy"))
         flag_duplicate_customers(sid, f)
@@ -567,6 +616,7 @@ def sale_edit(sid):
                             custom_attachments={}, sale=existing, existing_lines=existing_lines,
                             current_customer=current_customer, locked_employee=None,
                             show_salesperson_warning=False, zones=zones,
+                            reconciled_override_issue_id=reconciled_issue_id if is_admin else None,
                             header_fields={f["key"]: f for f in get_effective_form_fields("SaleFormHeader")},
                             line_fields={f["key"]: f for f in get_effective_form_fields("SaleFormLine")})
 
@@ -754,6 +804,8 @@ def sale_view(sid):
                                    JOIN StockIssues si ON si.IssueID = sil.IssueID
                                    WHERE ssl.SaleID=?""", (sid,), one=True)
     payments = db.query("""SELECT * FROM SalePayments WHERE SaleID=? ORDER BY PaymentDate, PaymentID""", (sid,))
+    edit_history = [dict(r, changes=json.loads(r["ChangesJSON"] or "{}")) for r in db.query(
+        "SELECT * FROM SaleEditLog WHERE SaleID=? ORDER BY LogID DESC", (sid,))]
     # Any line on this sale that couldn't be fully covered by an open (or
     # capacity-remaining reconciled) Stock Issue gets posted as a direct
     # warehouse deduction and parked in DirectSaleReviews for Admin review
@@ -766,7 +818,7 @@ def sale_view(sid):
                                     JOIN Products p ON p.ProductID = dsr.ProductID
                                     WHERE it.RefType='Sale' AND it.RefID=?
                                     ORDER BY dsr.ReviewID""", (sid,))
-    return render_template("sale_view.html", sale=sale, lines=lines, balance_due=balance_due,
+    return render_template("sale_view.html", sale=sale, lines=lines, balance_due=balance_due, edit_history=edit_history,
                             payments=payments, today=today_str(),
                             stock_issue_credit=stock_issue_credit if stock_issue_credit and stock_issue_credit["c"] else None,
                             direct_sale_reviews=direct_sale_reviews,

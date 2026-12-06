@@ -71,7 +71,7 @@ class ReconcileGuardrailTests(DBTestCase):
             "SELECT Action FROM StockIssueAuditLog WHERE IssueID=? ORDER BY LogID", (issue_id,))]
         self.assertEqual(actions, ["Reopened & Re-Reconciled", "Line Corrected", "Re-Reconciled"])
 
-    def test_editing_entangled_sale_is_blocked_and_logged(self):
+    def test_admin_editing_entangled_sale_is_allowed_and_logged(self):
         emp = self.make_employee()
         cust = self.make_customer()
         prod = self.make_product()
@@ -89,14 +89,15 @@ class ReconcileGuardrailTests(DBTestCase):
             "discount_amount[]": ["0"], "sale_date": "2026-09-21", "status": "Completed",
             "payment_status": "Paid", "cash_amount": "500", "bank_amount": "0",
             "customer_id": str(cust), "employee_id": str(emp), "place_of_supply_code": "36",
+            "edit_reason": "payment collected late",
         }, follow_redirects=True)
 
         self.assertEqual(resp.status_code, 200)
         after = db.query("SELECT AmountReceived FROM Sales WHERE SaleID=?", (sale_id,), one=True)
-        self.assertEqual(after["AmountReceived"], 0, "the entangled edit must not have been applied")
-        blocked = [r["Action"] for r in db.query(
+        self.assertEqual(after["AmountReceived"], 500, "Admin may edit a reconciled sale with a reason")
+        logged = [r["Action"] for r in db.query(
             "SELECT Action FROM StockIssueAuditLog WHERE IssueID=?", (issue_id,))]
-        self.assertIn("Blocked Edit Attempt", blocked)
+        self.assertIn("Reconciled Sale Edited (Admin)", logged)
 
     def test_editing_unrelated_sale_still_works(self):
         """Sanity check: the entanglement guard must not block ordinary
@@ -116,6 +117,7 @@ class ReconcileGuardrailTests(DBTestCase):
             "discount_amount[]": ["0"], "sale_date": "2026-09-21", "status": "Completed",
             "payment_status": "Paid", "cash_amount": "500", "bank_amount": "0",
             "customer_id": str(cust), "employee_id": "", "place_of_supply_code": "36",
+            "edit_reason": "test",
         }, follow_redirects=True)
 
         self.assertEqual(resp.status_code, 200)
@@ -173,15 +175,85 @@ class SaleIssueLockingTests(DBTestCase):
         self.assertEqual(raised.exception.issue_id, c["issue_id"])
         self.assertEqual(self._qty_sold(), 10)
 
-    def test_cancelling_via_the_edit_route_is_blocked(self):
+    def _issue_figures(self):
+        return db.query("SELECT ExpectedAmount FROM StockIssues WHERE IssueID=?", (self.ctx["issue_id"],), one=True)["ExpectedAmount"]
+
+    def _edit_logs(self):
+        return db.query("SELECT * FROM SaleEditLog WHERE SaleID=? ORDER BY LogID", (self.ctx["sale_id"],))
+
+    def test_edit_without_reason_is_rejected_and_changes_nothing(self):
         client = self._entangled_sale()
-        resp = client.post(f"/sales/{self.ctx['sale_id']}/edit", data=self._edit_data(status="Cancelled"),
+        for reason in (None, "", "   "):
+            data = self._edit_data(notes="x")
+            if reason is not None:
+                data["edit_reason"] = reason
+            resp = client.post(f"/sales/{self.ctx['sale_id']}/edit", data=data, follow_redirects=True)
+            self.assertIn(b"Edit Reason is required", resp.data)
+        self.assertEqual(db.query("SELECT Notes FROM Sales WHERE SaleID=?", (self.ctx["sale_id"],), one=True)["Notes"] or "", "")
+        self.assertEqual(len(self._edit_logs()), 0)
+
+    def test_non_admin_cannot_edit_a_reconciled_sale(self):
+        self._entangled_sale()
+        staff = self.make_role_client("Staff")
+        staff.post(f"/sales/{self.ctx['sale_id']}/edit", data=self._edit_data(qty=["12"], edit_reason="r"),
+                   follow_redirects=True)
+        self.assertEqual(self._qty_sold(), 10)
+        self.assertEqual(len(self._edit_logs()), 0)
+        # and the engine itself still refuses without the Admin override
+        with appmod.app.app_context():
+            with self.assertRaises(appmod.SaleStockIssueLockedError):
+                appmod.create_sale(customer_id=self.ctx["cust"], sale_date="2026-09-21", status="Completed",
+                                   payment_status="Unpaid", payment_due_date=None, amount_received=0, notes=None,
+                                   place_of_supply_code="36", lines=[(self.ctx["prod"], 12, 100.0)],
+                                   employee_id=self.ctx["emp"], sale_id=self.ctx["sale_id"])
+
+    def test_admin_non_inventory_edit_keeps_issue_figures_and_logs_diff(self):
+        client = self._entangled_sale()
+        sid, before_expected = self.ctx["sale_id"], self._issue_figures()
+        resp = client.post(f"/sales/{sid}/edit", data=self._edit_data(
+            notes="delivered to gate 2", payment_due_date="2026-10-15", edit_reason="fix notes"), follow_redirects=True)
+        self.assertEqual(resp.status_code, 200)
+        sale = db.query("SELECT Notes, PaymentDueDate FROM Sales WHERE SaleID=?", (sid,), one=True)
+        self.assertEqual((sale["Notes"], sale["PaymentDueDate"]), ("delivered to gate 2", "2026-10-15"))
+        self.assertEqual(self._qty_sold(), 10)
+        self.assertEqual(self._issue_figures(), before_expected)
+        log, = self._edit_logs()
+        self.assertEqual((log["EditReason"], log["IsReconciledOverride"], log["StockIssueID"], log["EditedByUsername"]),
+                         ("fix notes", 1, self.ctx["issue_id"], "test_admin"))
+        import json
+        ch = json.loads(log["ChangesJSON"])
+        self.assertEqual(ch["header"]["Notes"], [None, "delivered to gate 2"])
+        self.assertEqual(ch["lines"], {})
+        self.assertIn(b"fix notes", client.get(f"/sales/{sid}").data)
+
+    def test_admin_quantity_edit_applies_delta_to_stock_issue_and_audit(self):
+        client = self._entangled_sale()
+        sid, issue_id = self.ctx["sale_id"], self.ctx["issue_id"]
+        db.execute("UPDATE StockIssueLines SET QtyReturned=80 WHERE LineID=?", (self.ctx["line_id"],))  # room for +2
+        resp = client.post(f"/sales/{sid}/edit", data=self._edit_data(**{"qty[]": ["12"], "edit_reason": "2 more units"}),
                            follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
-        self.assertIn(b"Nothing was saved", resp.data)
-        self.assertEqual(self._qty_sold(), 10)
-        status = db.query("SELECT Status FROM Sales WHERE SaleID=?", (self.ctx["sale_id"],), one=True)["Status"]
-        self.assertEqual(status, "Completed")
+        self.assertEqual(db.query("SELECT SUM(Qty) q FROM SalesLines WHERE SaleID=?", (sid,), one=True)["q"], 12)
+        self.assertEqual(self._qty_sold(), 12)
+        self.assertEqual(self._issue_figures(), 1200)
+        log, = self._edit_logs()
+        import json
+        line = json.loads(log["ChangesJSON"])["lines"]["Test Product"]
+        self.assertEqual((line[0]["qty"], line[1]["qty"]), (10, 12))
+        audit = db.query("SELECT NewValue FROM StockIssueAuditLog WHERE IssueID=? AND Action='Reconciled Sale Edited (Admin)'",
+                         (issue_id,), one=True)
+        self.assertIn("2 more units", audit["NewValue"])
+        # reducing again nets back out
+        client.post(f"/sales/{sid}/edit", data=self._edit_data(**{"qty[]": ["4"], "edit_reason": "returned 8"}))
+        self.assertEqual(self._qty_sold(), 4)
+        self.assertEqual(self._issue_figures(), 400)
+
+    def test_cancelling_via_the_edit_route_by_admin_uncredits_the_issue(self):
+        client = self._entangled_sale()
+        client.post(f"/sales/{self.ctx['sale_id']}/edit",
+                    data=self._edit_data(status="Cancelled", edit_reason="customer cancelled"))
+        self.assertEqual(self._qty_sold(), 0)
+        self.assertEqual(self._issue_figures(), 0)
 
     def test_deleting_a_credited_entangled_sale_unlinks_and_corrects_the_issue(self):
         """Unlike editing/cancelling, deleting a sale that's actually CREDITED against a
@@ -219,24 +291,6 @@ class SaleIssueLockingTests(DBTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIn(b"Reopen &amp; Correct", resp.data)
         self.assertEqual(db.query("SELECT COUNT(*) c FROM Sales WHERE SaleID=?", (sale_id,), one=True)["c"], 1)
-
-    def test_header_only_edit_succeeds_but_quantity_or_status_edits_do_not(self):
-        client = self._entangled_sale()
-        sid = self.ctx["sale_id"]
-        resp = client.post(f"/sales/{sid}/edit", data=self._edit_data(notes="delivered to gate 2",
-                           payment_due_date="2026-10-15"), follow_redirects=True)
-        self.assertEqual(resp.status_code, 200)
-        sale = db.query("SELECT Notes, PaymentDueDate FROM Sales WHERE SaleID=?", (sid,), one=True)
-        self.assertEqual((sale["Notes"], sale["PaymentDueDate"]), ("delivered to gate 2", "2026-10-15"))
-        self.assertEqual(self._qty_sold(), 10)
-
-        for override in ({"qty[]": ["12"]}, {"status": "Draft"}, {"discount_amount[]": ["5"]}, {"sale_date": "2026-09-22"}):
-            resp = client.post(f"/sales/{sid}/edit", data=self._edit_data(notes="changed", **override),
-                               follow_redirects=True)
-            self.assertIn(b"Nothing was saved", resp.data, override)
-        sale = db.query("SELECT Notes, Status FROM Sales WHERE SaleID=?", (sid,), one=True)
-        self.assertEqual((sale["Notes"], sale["Status"]), ("delivered to gate 2", "Completed"))
-        self.assertEqual(self._qty_sold(), 10)
 
     def test_deleting_a_stock_issue_with_credited_sales_is_rejected_without_partial_deletes(self):
         emp, cust, prod = self.make_employee(), self.make_customer(), self.make_product()

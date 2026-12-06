@@ -996,7 +996,7 @@ def locked_issue_for_sale(sale_id):
 def create_sale(customer_id, sale_date, status, payment_status, payment_due_date, amount_received, notes,
                  place_of_supply_code, lines, reverse_charge=False, invoice_no=None, sale_id=None,
                  post_inventory=True, employee_id=None, cash_amount=None, bank_amount=None,
-                 auto_create_issue=False):
+                 auto_create_issue=False, override_issue_id=None):
     """Creates a Sale + SalesLines with the GST breakup, or (when `sale_id`
     is passed) EDITS an existing one in place: its old SalesLines and the
     InventoryTransaction rows it originally created are removed first, then
@@ -1047,7 +1047,12 @@ def create_sale(customer_id, sale_date, status, payment_status, payment_due_date
     'Pending Review', so the sale can still credit against it instead of
     deducting warehouse stock a second time. Only sale_form()'s direct
     salesperson-locked entry point passes this — every other caller leaves
-    it False so it never surprises a manual/imported/reconciliation sale."""
+    it False so it never surprises a manual/imported/reconciliation sale.
+
+    `override_issue_id` (Admin edits only, see sale_edit()) lifts the Reconciled-Stock-Issue lock for
+    that issue: the edit's quantities are re-credited against its lines (the old credit was reversed
+    above), so QtySold nets out to exactly the old-vs-new delta, then the issue's expected/due
+    figures are recomputed. Anything beyond the line's capacity falls back to a warehouse deduction."""
     # The whole operation is one atomic transaction (see db.transaction()) -
     # this function makes a dozen-plus separate inserts/updates (Sale header,
     # lines, inventory postings, Stock Issue credits), and used to commit each
@@ -1109,7 +1114,7 @@ def create_sale(customer_id, sale_date, status, payment_status, payment_due_date
             # which would silently rewrite the closed issue too. Only skipped for post_inventory=False -
             # the internal calls from stock_issue_reconcile()'s auto-invoice and sale_reassign() pass
             # that and no employee_id, so they're naturally exempt.
-            if post_inventory:
+            if post_inventory and not override_issue_id:
                 locked_issue_id = None
                 existing_sale_row = db.query("SELECT Status FROM Sales WHERE SaleID=?", (sale_id,), one=True)
                 if existing_sale_row and existing_sale_row["Status"] == "Completed":
@@ -1153,6 +1158,11 @@ def create_sale(customer_id, sale_date, status, payment_status, payment_due_date
         # historical, exactly as an Admin reconciled them) - only the ledger deduction decision uses
         # this, recomputed fresh from true_product_qty_sold every time so multiple late sales against
         # the same reconciled day correctly divide up whatever capacity remains between them.
+        override_issue = None
+        if override_issue_id and status == "Completed" and post_inventory:
+            override_issue = db.query("SELECT * FROM StockIssues WHERE IssueID=? AND EmployeeID=? AND IssueDate=?",
+                                      (override_issue_id, employee_id, sale_date), one=True)
+            open_issue = override_issue or open_issue
         reconciled_issue = None
         if employee_id and status == "Completed" and post_inventory:
             reconciled_issue = db.query("""SELECT * FROM StockIssues WHERE EmployeeID=? AND IssueDate=?
@@ -1161,7 +1171,7 @@ def create_sale(customer_id, sale_date, status, payment_status, payment_due_date
         if open_issue is None and employee_id and auto_create_issue and status == "Completed" and post_inventory and line_data:
             issue_id = auto_create_stock_issue_for_sale(employee_id, sale_date, line_data)
             open_issue = db.query("SELECT * FROM StockIssues WHERE IssueID=?", (issue_id,), one=True)
-        elif open_issue is not None and open_issue["ReviewStatus"] == "Pending" and employee_id and status == "Completed" and post_inventory:
+        elif override_issue is None and open_issue is not None and open_issue["ReviewStatus"] == "Pending" and employee_id and status == "Completed" and post_inventory:
             # A Pending (auto-created, not-yet-reviewed) issue can be silently topped up with a
             # product it doesn't already have a line for, since a human hasn't looked at it yet.
             existing_product_ids = {r["ProductID"] for r in db.query(
@@ -1221,6 +1231,8 @@ def create_sale(customer_id, sale_date, status, payment_status, payment_due_date
                                (prod_id, sale_date, "Sale", -remaining_qty, "Sale", sale_id, invoice_no))
                     db.execute("""INSERT INTO DirectSaleReviews (TransactionID, ProductID, Status)
                                 VALUES (?,?,'Pending')""", (direct_sale_txn_id, prod_id))
+        if override_issue_id:
+            _recompute_stock_issue_expected(override_issue_id)
         return sale_id
 
 

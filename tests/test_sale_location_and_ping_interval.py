@@ -175,7 +175,7 @@ class SaleFormCapturesLocationTests(DBTestCase):
             "status": "Completed", "place_of_supply_code": "36", "payment_status": "Paid",
             "payment_due_date": "", "cash_amount": "100", "bank_amount": "0",
             "product_id[]": [str(prod)], "qty[]": ["1"], "unit_price[]": ["100"], "discount_amount[]": ["0"],
-            "sale_lat": "9.0", "sale_lng": "10.0", "sale_accuracy": "8",
+            "sale_lat": "9.0", "sale_lng": "10.0", "sale_accuracy": "8", "edit_reason": "test",
         }, follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
         loc = db.query("SELECT * FROM LocationLogs WHERE RefType='Sale' AND RefID=?", (sale_id,), one=True)

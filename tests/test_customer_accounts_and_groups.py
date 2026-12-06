@@ -417,3 +417,25 @@ class ConsolidatedGroupLedgerTests(DBTestCase):
         self.assertEqual(ledger["opening_balance"], 1000)
         self.assertEqual(len(ledger["entries"]), 1)
         self.assertEqual(ledger["entries"][0]["balance"], 1500)
+
+
+class SaleEditLogSchemaTests(unittest.TestCase):
+    """init_db() creates SaleEditLog on a fresh DB, and migrate_sale_edit_log adds it to an old one (idempotent)."""
+
+    def test_migration_creates_table_on_pre_existing_db_and_is_rerunnable(self):
+        import migrate_sale_edit_log
+        fd, path = tempfile.mkstemp(prefix="distributor_saleeditlog_", suffix=".db")
+        os.close(fd)
+        original = migrate_sale_edit_log.DB_PATH
+        try:
+            migrate_sale_edit_log.DB_PATH = path
+            migrate_sale_edit_log.main()
+            migrate_sale_edit_log.main()  # second run is a no-op
+            conn = sqlite3.connect(path)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(SaleEditLog)")}
+            conn.close()
+            self.assertTrue({"SaleID", "EditedByUserID", "EditedAt", "EditReason", "IsReconciledOverride",
+                             "StockIssueID", "ChangesJSON"} <= cols)
+        finally:
+            migrate_sale_edit_log.DB_PATH = original
+            os.remove(path)

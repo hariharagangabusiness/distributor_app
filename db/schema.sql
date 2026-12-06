@@ -1059,6 +1059,18 @@ CREATE TABLE IF NOT EXISTS TargetIncentiveBuckets (
 -- Sale/SalesLines rows themselves are gone after that, so this is the only record left of
 -- what existed, who deleted it, and when. Deliberately NOT a foreign key to Sales (the whole
 -- point is this row outlives the Sale it describes).
+CREATE TABLE IF NOT EXISTS SaleEditLog (
+    LogID               INTEGER PRIMARY KEY AUTOINCREMENT,
+    SaleID              INTEGER NOT NULL,        -- no FK: history must survive a later sale deletion
+    EditedByUserID      INTEGER,
+    EditedByUsername    TEXT,
+    EditedAt            TEXT NOT NULL,           -- IST
+    EditReason          TEXT NOT NULL,
+    IsReconciledOverride INTEGER NOT NULL DEFAULT 0,
+    StockIssueID        INTEGER,
+    ChangesJSON         TEXT NOT NULL DEFAULT '{}'
+);
+
 CREATE TABLE IF NOT EXISTS DeletedSalesLog (
     LogID           INTEGER PRIMARY KEY AUTOINCREMENT,
     SaleID          INTEGER NOT NULL,        -- the deleted Sale's original ID, for reference only
@@ -1196,6 +1208,7 @@ CREATE INDEX IF NOT EXISTS idx_stockissueduepayments_issue ON StockIssueDuePayme
 CREATE INDEX IF NOT EXISTS idx_advance_emp ON AdvancePayments(EmployeeID);
 CREATE INDEX IF NOT EXISTS idx_targets_emp_month ON Targets(EmployeeID, TargetYear, TargetMonth);
 CREATE INDEX IF NOT EXISTS idx_target_incentive_buckets_target ON TargetIncentiveBuckets(TargetID);
+CREATE INDEX IF NOT EXISTS idx_saleeditlog_sale ON SaleEditLog(SaleID, EditedAt);
 CREATE INDEX IF NOT EXISTS idx_deletedsaleslog_deletedat ON DeletedSalesLog(DeletedAt);
 CREATE INDEX IF NOT EXISTS idx_locationlogs_user_date ON LocationLogs(UserID, RecordedDate);
 CREATE INDEX IF NOT EXISTS idx_locationlogs_date ON LocationLogs(RecordedDate);
