@@ -107,6 +107,15 @@
              value="{{ company.ARReminderDailyAfterDays or 14 }}"></div>
   </div>
 
+  <div class="mb-3"><label class="form-label" for="whatsapp_message_template">WhatsApp Message Template</label>
+    <textarea name="whatsapp_message_template" id="whatsapp_message_template" class="form-control" rows="7"
+              placeholder="Dear {customer_name},&#10;&#10;Please find attached Invoice {invoice_no} dated {invoice_date} for ₹{total_amount}. Received: ₹{received_amount}. Balance due: ₹{balance_due}.&#10;&#10;Thank you,&#10;{company_name}"
+              {% if not current_user or current_user.Role != 'Admin' %}disabled{% endif %}>{{ company.WhatsAppMessageTemplate or '' }}</textarea>
+    <div class="form-text">Used for invoice-level WhatsApp messages (invoice page and Invoice-wise reminders); whole-account
+      reminders keep the built-in wording. Leave blank for the built-in message. No web links. Placeholders:
+      <code>{customer_name} {invoice_no} {invoice_date} {total_amount} {received_amount} {balance_due} {followup_count} {payment_history} {company_name}</code>. Admin only.</div>
+  </div>
+
   <h6 class="mb-3">Location Tracking</h6>
   <p class="text-muted small">Applies to Staff/Supervisor/Manager logins only (Admin accounts are never
     tracked). Location is captured every {{ company.LocationPingIntervalMinutes or 30 }} minute(s), 9 AM–8 PM IST,

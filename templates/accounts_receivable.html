@@ -132,8 +132,8 @@
 </div>
 <div class="card">
   <div class="card-header">Invoice-wise Due Detail ({{ invoice_rows|length }}) <span class="text-muted small fw-normal">— click a column heading to sort</span>
-    <div class="text-muted small fw-normal mt-1">The <i class="bi bi-whatsapp"></i> button opens that customer's WhatsApp chat directly.
-      Use the <i class="bi bi-file-earmark-pdf"></i> button next to it to open the invoice PDF in its own tab, ready to attach by hand.
+    <div class="text-muted small fw-normal mt-1"><strong>Send PDF on WhatsApp</strong> shares the invoice PDF (on a computer it
+      downloads the PDF and opens the chat, ready to attach). <strong>Text Only</strong> opens the chat with just the message.
       Tick several rows' checkboxes to send WhatsApp reminders to each of those customers, one chat per click.</div>
   </div>
   <div class="table-responsive">
@@ -167,7 +167,11 @@
           <a href="https://wa.me/{{ r.TelLink }}?text={{ r.ReminderMessage|urlencode }}" target="_blank" rel="noopener"
              class="btn btn-sm btn-outline-success mobile-btn-full js-ar-remind js-ar-remind-wa-invoice"
              data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="WhatsApp"
-             title="WhatsApp {{ r.CustomerName }}"><i class="bi bi-whatsapp"></i></a>
+             title="Text only (WhatsApp)" aria-label="Text only (WhatsApp)"><i class="bi bi-whatsapp"></i> Text Only</a>
+          <button type="button" class="btn btn-sm btn-success mobile-btn-full js-wa-pdf"
+                  data-pdf-url="{{ url_for('sale_invoice_pdf', sid=r.SaleID) }}" data-invoice-no="{{ r.InvoiceNumber }}"
+                  data-phone="{{ r.TelLink }}" data-message="{{ r.ReminderMessage }}"
+                  data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="WhatsApp"><i class="bi bi-file-earmark-arrow-up"></i> Send PDF on WhatsApp</button>
           <a href="{{ url_for('sale_invoice_pdf', sid=r.SaleID) }}" target="_blank" rel="noopener"
              class="btn btn-sm btn-outline-secondary mobile-btn-full"
              title="Open the invoice PDF in another tab, ready to attach to WhatsApp yourself"><i class="bi bi-file-earmark-pdf"></i></a>
@@ -315,6 +319,7 @@
 </div>
 {% endblock %}
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/whatsapp-share.js') }}"></script>
 <script>
 // Fire-and-forget logging for the Call/WhatsApp reminder buttons - the click's own default
 // action (navigating to tel:/wa.me) is never interrupted for any of them, so it always goes
@@ -353,6 +358,9 @@
     logReminder(el);
     // No preventDefault() - the anchor's own href (tel:/wa.me) navigates as normal.
   });
+
+  // Fired by whatsapp-share.js once the PDF has actually been shared/downloaded.
+  document.addEventListener('wa-pdf-sent', function (e) { logReminder(e.target); });
 
   // Bulk WhatsApp reminders (Invoice-wise tab): select several invoices' checkboxes, then one
   // click on "Send WhatsApp to Selected" opens every selected customer's chat at once. Each is
