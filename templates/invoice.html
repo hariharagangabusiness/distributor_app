@@ -67,7 +67,7 @@
   {% if wa_phone %}
   <button type="button" class="js-wa-pdf" data-pdf-url="{{ url_for('sale_invoice_pdf', sid=sale.SaleID) }}"
           data-invoice-no="{{ sale.InvoiceNumber }}" data-phone="{{ wa_phone }}" data-message="{{ wa_message }}">Send PDF on WhatsApp</button>
-  {% if company.UpiId and balance_due > 0 %}
+  {% if company.UpiId and wa_due > 0 %}
   <button type="button" class="js-wa-qr" data-qr-url="{{ url_for('ar_upi_qr', customer_id=sale.CustomerID, sale_id=sale.SaleID) }}"
           data-ref="{{ sale.InvoiceNumber }}" data-phone="{{ wa_phone }}" data-message="{{ wa_message }}">Send with UPI QR</button>
   {% endif %}

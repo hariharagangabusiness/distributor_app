@@ -9,7 +9,6 @@ import math
 import re
 
 import db
-from core.helpers import due_amount_sql
 from core.customer_pricing import retire_pricing
 
 DEFAULT_RADIUS_METERS = 1.0
@@ -125,7 +124,7 @@ def capture_customer_location(customer_id, sale_id, lat_raw, lng_raw):
 def customer_stats(customer_id):
     row = db.query("""SELECT COUNT(*) AS n, COALESCE(SUM(TotalAmount),0) AS total FROM Sales
                     WHERE CustomerID=? AND Status<>'Cancelled'""", (customer_id,), one=True)
-    due = db.query(f"""SELECT COALESCE(SUM({due_amount_sql()} - AmountReceived),0) AS due FROM Sales
+    due = db.query("""SELECT COALESCE(SUM(TaxableAmount - AmountReceived),0) AS due FROM Sales
                     WHERE CustomerID=? AND Status='Completed'""", (customer_id,), one=True)["due"]
     return {"sale_count": row["n"], "total_sales": round(row["total"], 2), "balance_due": round(max(due, 0), 2)}
 
