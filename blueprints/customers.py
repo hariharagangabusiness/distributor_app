@@ -5,7 +5,7 @@ import os
 from core import customer_dupes
 from core import customer_pricing as pricing
 from core.auth import admin_required, admin_required_403, get_current_user
-from core.helpers import INDIAN_STATES, STATE_NAME_BY_CODE, _pdf_data_table, format_date_dmy, get_company_settings, get_custom_attachments, get_custom_field_defs, get_custom_values, get_customer_due_info, get_effective_columns, next_customer_account_number, save_custom_fields, today_str
+from core.helpers import INDIAN_STATES, STATE_NAME_BY_CODE, _pdf_data_table, due_amount_sql, sale_due_amount, format_date_dmy, get_company_settings, get_custom_attachments, get_custom_field_defs, get_custom_values, get_customer_due_info, get_effective_columns, next_customer_account_number, save_custom_fields, today_str
 from datetime import date
 from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 from formatting import indian_number_format
@@ -520,8 +520,8 @@ def _ledger_sales_for_group(customer_ids):
     belongs to."""
     placeholders = ",".join("?" * len(customer_ids))
     return db.query(f"""SELECT s.SaleID, s.InvoiceNumber, s.SaleDate, s.Status, s.PaymentStatus,
-                      s.TaxableAmount, s.TotalAmount, s.AmountReceived,
-                      (s.TaxableAmount - s.AmountReceived) AS Due, c.CustomerName
+                      s.TaxableAmount, s.TotalAmount, s.ReverseCharge, s.AmountReceived,
+                      ({due_amount_sql('s.')} - s.AmountReceived) AS Due, c.CustomerName
                       FROM Sales s JOIN Customers c ON c.CustomerID = s.CustomerID
                       WHERE s.CustomerID IN ({placeholders}) AND s.Status<>'Cancelled'
                       ORDER BY s.SaleDate, s.SaleID""", tuple(customer_ids))
@@ -529,9 +529,8 @@ def _ledger_sales_for_group(customer_ids):
 
 def _build_customer_ledger(sales_asc, date_from, date_to):
     """Chronological statement-of-account for a customer: every invoice (debit,
-    at Taxable Value - matching how "Due" is computed everywhere else in the
-    app on this customer's history/Accounts Receivable, i.e. GST isn't chased
-    as part of what's owed) and every payment received against it (credit),
+    at sale_due_amount() - GST-inclusive except under Reverse Charge, matching
+    the invoice PDF and Accounts Receivable) and every payment received against it (credit),
     with a running balance. Payments come from SalePayments; for a sale that
     has AmountReceived on it but no matching SalePayments rows (e.g. entered
     as a lump sum on the Sale form before per-payment recording existed, or
@@ -563,7 +562,7 @@ def _build_customer_ledger(sales_asc, date_from, date_to):
         entries.append({
             "date": s["SaleDate"], "type": "Invoice", "ref": s["InvoiceNumber"], "account": account_name,
             "detail": f"{prefix}Invoice {s['InvoiceNumber']}",
-            "debit": round(s["TaxableAmount"] or 0, 2), "credit": 0, "sort2": 0,
+            "debit": round(sale_due_amount(s), 2), "credit": 0, "sort2": 0,
         })
         covered = 0.0
         for p in payments_by_sale.get(s["SaleID"], []):
@@ -625,7 +624,8 @@ def customer_ledger_pdf(cid):
         sales_asc = _ledger_sales_for_group(_customer_group_ids(cid, sub_accounts))
         title = f"Consolidated Group Ledger Statement — {customer['CustomerName']} + {len(sub_accounts)} sub-account(s)"
     else:
-        sales_asc = db.query("""SELECT SaleID, InvoiceNumber, SaleDate, TaxableAmount, AmountReceived
+        sales_asc = db.query("""SELECT SaleID, InvoiceNumber, SaleDate, TaxableAmount, TotalAmount,
+                          ReverseCharge, AmountReceived
                           FROM Sales WHERE CustomerID=? AND Status<>'Cancelled'
                           ORDER BY SaleDate, SaleID""", (cid,))
         title = f"Ledger Statement — {customer['CustomerName']}"
@@ -684,9 +684,9 @@ def customer_purchase_history(cid):
     date_from = (request.args.get("from") or "").strip()
     date_to = (request.args.get("to") or "").strip()
 
-    sales_asc = db.query("""SELECT s.SaleID, s.InvoiceNumber, s.SaleDate, s.Status, s.PaymentStatus,
-                      s.TaxableAmount, s.TotalAmount, s.AmountReceived,
-                      (s.TaxableAmount - s.AmountReceived) AS Due
+    sales_asc = db.query(f"""SELECT s.SaleID, s.InvoiceNumber, s.SaleDate, s.Status, s.PaymentStatus,
+                      s.TaxableAmount, s.TotalAmount, s.ReverseCharge, s.AmountReceived,
+                      ({due_amount_sql('s.')} - s.AmountReceived) AS Due
                       FROM Sales s WHERE s.CustomerID=? AND s.Status<>'Cancelled'
                       ORDER BY s.SaleDate, s.SaleID""", (cid,))
 

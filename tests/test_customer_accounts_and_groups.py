@@ -327,7 +327,7 @@ class ConsolidatedGroupLedgerTests(DBTestCase):
         cust = self.make_customer("Plain Co")
         self.make_sale(cust, 1000, 0, invoice="INV-PLAIN-1")
         sales_asc = db.query("""SELECT s.SaleID, s.InvoiceNumber, s.SaleDate, s.Status, s.PaymentStatus,
-                              s.TaxableAmount, s.TotalAmount, s.AmountReceived,
+                              s.TaxableAmount, s.TotalAmount, s.ReverseCharge, s.AmountReceived,
                               (s.TaxableAmount - s.AmountReceived) AS Due
                               FROM Sales s WHERE s.CustomerID=? AND s.Status<>'Cancelled'""", (cust,))
         with appmod.app.app_context():

@@ -5,7 +5,7 @@
 <div class="dash-hig hig">
 
 <div class="row g-3 mb-3">
-  <div class="col-md-3 col-6"><div class="stat-card"><div class="stat-value text-danger">{{ (total_due)|inr(0) }}</div><div class="stat-label">Total Due (Taxable Amount − Received, all customers)</div></div></div>
+  <div class="col-md-3 col-6"><div class="stat-card"><div class="stat-value text-danger">{{ (total_due)|inr(0) }}</div><div class="stat-label">Total Due (Invoice Total incl. GST − Received, all customers)</div></div></div>
   <div class="col-md-3 col-6"><div class="stat-card"><div class="stat-value">{{ customer_count }}</div><div class="stat-label">Customers with a balance</div></div></div>
   <div class="col-md-3 col-6"><div class="stat-card"><div class="stat-value">{{ invoice_rows|length }}</div><div class="stat-label">Unpaid / partially-paid invoices</div></div></div>
   <div class="col-md-3 col-6"><div class="stat-card"><div class="stat-value {% if reminders_due_count %}text-danger{% endif %}">{{ reminders_due_count }}</div><div class="stat-label">Customers with a reminder due (overdue {{ ar_reminder_overdue_days }}+ days, not reminded recently)</div></div></div>

@@ -124,6 +124,50 @@ class ARReminderLogTests(DBTestCase):
         self.assertIn("(UPI)", msg)
 
 
+class ARGstBalanceTests(DBTestCase):
+    """The AR figures must match the invoice PDF: GST-inclusive total minus received."""
+
+    def setUp(self):
+        super().setUp()
+        self.cust = self.make_customer("GST Co")
+        db.execute("UPDATE Customers SET Phone='9876543210' WHERE CustomerID=?", (self.cust,))
+        self.sale_id = db.execute("""INSERT INTO Sales (InvoiceNumber, CustomerID, SaleDate, Status,
+                    TotalAmount, AmountReceived, TaxableAmount) VALUES ('INV-GST', ?, ?, 'Completed', 1180, 300, 1000)""",
+                                  (self.cust, (date.today() - timedelta(days=20)).isoformat()))
+
+    def rows(self):
+        with appmod.app.test_request_context():
+            return appmod.get_ar_invoice_rows()
+
+    def test_reminder_and_rows_report_the_gst_inclusive_balance(self):
+        self.assertEqual(self.rows()[0]["Due"], 880)
+        html = self.make_admin_client().get("/reports/accounts-receivable?view=invoices").data.decode()
+        self.assertIn("outstanding balance of ₹880.00", html)
+        self.assertIn("Invoice value ₹1,180.00", html)
+        self.assertEqual(appmod.get_customer_due_info(self.cust)["due"], 880)
+
+    def test_reverse_charge_invoice_is_due_on_product_value_only(self):
+        db.execute("UPDATE Sales SET ReverseCharge=1 WHERE SaleID=?", (self.sale_id,))
+        self.assertEqual(self.rows()[0]["Due"], 700)
+
+    def test_gst_still_unpaid_stays_listed_and_is_logged_by_an_account_reminder(self):
+        db.execute("UPDATE Sales SET AmountReceived=1000 WHERE SaleID=?", (self.sale_id,))
+        self.assertEqual(self.rows()[0]["Due"], 180)
+        self.make_admin_client().post("/reports/accounts-receivable/remind",
+                                      data={"customer_id": str(self.cust), "channel": "WhatsApp"})
+        self.assertEqual(db.query("SELECT SaleID FROM ARReminderLog", one=True)["SaleID"], self.sale_id)
+
+    def test_invoice_pdf_access_follows_accounts_receivable_or_sales(self):
+        db.execute("DELETE FROM RoleTabPermissions WHERE Role='Manager'")
+        client = self.make_role_client("Manager")
+        url = f"/sales/{self.sale_id}/invoice.pdf"
+        self.assertNotEqual(client.get(url).mimetype, "application/pdf")
+        db.execute("INSERT INTO RoleTabPermissions (Role, TabKey, Allowed) VALUES ('Manager','accounts_receivable',1)")
+        self.assertEqual(client.get(url).mimetype, "application/pdf")
+        # Only the PDF opens up - the rest of Sales stays closed.
+        self.assertEqual(client.get(f"/sales/{self.sale_id}/invoice").status_code, 302)
+
+
 class ARReminderDueFlagTests(DBTestCase):
     def make_sale(self, customer_id, taxable, received, invoice, sale_date):
         return db.execute("""INSERT INTO Sales (InvoiceNumber, CustomerID, SaleDate, Status,

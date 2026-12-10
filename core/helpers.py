@@ -76,6 +76,11 @@ def sale_due_amount(sale):
     return sale["TotalAmount"] or 0
 
 
+def due_amount_sql(prefix=""):
+    """sale_due_amount() as a SQL expression, for queries that filter or sum on it."""
+    return f"(CASE WHEN {prefix}ReverseCharge THEN {prefix}TaxableAmount ELSE {prefix}TotalAmount END)"
+
+
 def sale_balance_due(sale):
     """Balance still owed on a sale: sale_due_amount() minus AmountReceived,
     rounded to paise. Accepts a sqlite3.Row or dict with AmountReceived too."""
@@ -514,13 +519,13 @@ def get_stock_returns_summary(year=None, month=None):
 def get_customer_due_info(customer_id):
     """Outstanding balance + oldest unpaid invoice age for one customer -
     deliberately the same definition the Accounts Receivable report uses
-    (TaxableAmount - AmountReceived, summed across every non-Cancelled sale;
+    (sale_due_amount() - AmountReceived, summed across every non-Cancelled sale;
     PaymentDueDate falling back to SaleDate for aging), so a number shown
     here always matches what that report would show for the same customer.
     Used by the New/Edit Sale "customer has dues" warning and credit block."""
-    rows = db.query("""SELECT s.PaymentDueDate, s.SaleDate, (s.TaxableAmount - s.AmountReceived) AS Due
+    rows = db.query(f"""SELECT s.PaymentDueDate, s.SaleDate, ({due_amount_sql('s.')} - s.AmountReceived) AS Due
                      FROM Sales s WHERE s.CustomerID=? AND s.Status <> 'Cancelled'
-                       AND (s.TaxableAmount - s.AmountReceived) > 0.005""", (customer_id,))
+                       AND ({due_amount_sql('s.')} - s.AmountReceived) > 0.005""", (customer_id,))
     due = round(sum(r["Due"] for r in rows), 2)
     oldest_due_date = None
     for r in rows:
