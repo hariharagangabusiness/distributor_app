@@ -64,6 +64,10 @@
 <div class="no-print">
   <button onclick="window.print()">🖨 Print / Save as PDF</button>
   <a href="{{ url_for('sale_invoice_pdf', sid=sale.SaleID) }}">Download PDF directly</a>
+  {% if wa_phone %}
+  <button type="button" class="js-wa-pdf" data-pdf-url="{{ url_for('sale_invoice_pdf', sid=sale.SaleID) }}"
+          data-invoice-no="{{ sale.InvoiceNumber }}" data-phone="{{ wa_phone }}" data-message="{{ wa_message }}">Send PDF on WhatsApp</button>
+  {% endif %}
   &nbsp;|&nbsp;
   <a href="{{ url_for('sale_invoice_thermal', sid=sale.SaleID) }}">🧾 Print 58mm Thermal Receipt</a>
   &nbsp;|&nbsp;
@@ -319,6 +323,7 @@
   <div class="terms"><strong>Terms &amp; Conditions:</strong> {{ company.InvoiceTerms or '' }}</div>
   <div class="footer-note">This is a computer generated invoice.</div>
 </div>
+<script src="{{ url_for('static', filename='js/whatsapp-share.js') }}"></script>
 {% if auto_print %}
 <script>
   window.addEventListener('load', function() {

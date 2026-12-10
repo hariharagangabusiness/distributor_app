@@ -229,7 +229,9 @@ CREATE TABLE IF NOT EXISTS CompanySettings (
     ARReminderDailyAfterDays INTEGER NOT NULL DEFAULT 14,
     -- Two customers closer than this (meters) with a partially matching name are queued for
     -- duplicate review (CustomerDuplicateReviews). Admin-configurable.
-    CustomerDuplicateRadiusMeters REAL NOT NULL DEFAULT 1.0
+    CustomerDuplicateRadiusMeters REAL NOT NULL DEFAULT 1.0,
+    -- Admin-editable WhatsApp message for invoice-level shares/reminders; NULL = built-in wording.
+    WhatsAppMessageTemplate TEXT
 );
 
 INSERT OR IGNORE INTO CompanySettings (SettingsID) VALUES (1);

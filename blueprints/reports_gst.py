@@ -813,20 +813,43 @@ def _ar_payment_history(sale_ids, limit=3):
     return out
 
 
+def _ar_payment_bits(payments):
+    return "; ".join(f"{format_date_dmy(d)} ₹{indian_number_format(a)}" + (f" ({m})" if m else "")
+                     for d, a, m in payments or [])
+
+
 def _ar_history_summary(taxable, received, payments):
     """One-line-per-fact transaction summary for a reminder message."""
     lines = [f"Invoice value ₹{indian_number_format(taxable)}, received so far ₹{indian_number_format(received)}."]
     if payments:
-        bits = [f"{format_date_dmy(d)} ₹{indian_number_format(a)}" + (f" ({m})" if m else "") for d, a, m in payments]
-        lines.append("Recent payments: " + "; ".join(bits) + ".")
+        lines.append("Recent payments: " + _ar_payment_bits(payments) + ".")
     else:
         lines.append("No payments recorded against this invoice yet.")
     return " ".join(lines)
 
 
 def _ar_reminder_message(customer_name, due_amount, invoice_number=None, age_days=None,
-                         followup_no=None, history=None):
-    company_name = get_company_settings()["CompanyName"] or "us"
+                         followup_no=None, history=None, sale=None, payments=None):
+    """The Admin's WhatsApp template (invoice-level messages only - its invoice placeholders mean
+    nothing for a whole-account reminder), else the built-in wording. `sale` needs SaleDate,
+    TotalAmount and AmountReceived."""
+    settings = get_company_settings()
+    company_name = settings["CompanyName"] or "us"
+    template = (settings["WhatsAppMessageTemplate"] or "").strip()
+    if template and sale is not None:
+        values = {
+            "customer_name": customer_name,
+            "invoice_no": invoice_number,
+            "invoice_date": format_date_dmy(sale["SaleDate"]),
+            "total_amount": indian_number_format(sale["TotalAmount"]),
+            "received_amount": indian_number_format(sale["AmountReceived"]),
+            "balance_due": indian_number_format(due_amount),
+            "followup_count": followup_no or 1,
+            "payment_history": _ar_payment_bits(payments) or "No payments recorded yet",
+            "company_name": company_name,
+        }
+        # Single pass, known names only: a stray brace or a "{...}" inside a name is left as typed.
+        return re.sub(r"\{(%s)\}" % "|".join(values), lambda m: str(values[m.group(1)]), template)
     amount = indian_number_format(due_amount)
     if invoice_number:
         age_note = f", which is now {age_days} day(s) overdue" if age_days else ""
@@ -842,6 +865,21 @@ def _ar_reminder_message(customer_name, due_amount, invoice_number=None, age_day
             "already processed this payment, please disregard this message and share the transaction "
             "reference details.\n\n"
             "Thank you for your prompt attention.")
+
+
+def invoice_whatsapp_message(sale, customer_name, balance_due):
+    """Message that goes with an invoice PDF shared from the invoice page."""
+    sid = sale["SaleID"]
+    attempts = db.query("SELECT COUNT(*) AS n FROM ARReminderLog WHERE SaleID=?", (sid,), one=True)["n"]
+    payments = _ar_payment_history([sid]).get(sid)
+    settings = get_company_settings()
+    if balance_due <= 0.01 and not (settings["WhatsAppMessageTemplate"] or "").strip():
+        return (f"Dear {customer_name}, please find attached Invoice No. {sale['InvoiceNumber']} from "
+                f"{settings['CompanyName'] or 'us'}. Thank you for your business.")
+    return _ar_reminder_message(
+        customer_name, balance_due, sale["InvoiceNumber"], followup_no=attempts + 1 if attempts else None,
+        history=_ar_history_summary(sale["TaxableAmount"], sale["AmountReceived"], payments),
+        sale=sale, payments=payments)
 
 
 def get_ar_reminder_flags(invoice_rows, customer_summary):
@@ -888,7 +926,8 @@ def get_ar_reminder_flags(invoice_rows, customer_summary):
         r["ReminderMessage"] = _ar_reminder_message(
             r["CustomerName"], r["Due"], r["InvoiceNumber"], r["AgeDays"],
             followup_no=r["ContactAttempts"] + 1,
-            history=_ar_history_summary(r["TaxableAmount"], r["AmountReceived"], pay_hist.get(r["SaleID"])))
+            history=_ar_history_summary(r["TaxableAmount"], r["AmountReceived"], pay_hist.get(r["SaleID"])),
+            sale=r, payments=pay_hist.get(r["SaleID"]))
         if due:
             customer_due[r["CustomerID"]] = True
         else:
