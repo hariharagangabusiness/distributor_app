@@ -3,7 +3,7 @@ import bulk_import
 import db
 import json
 import os
-from blueprints.reports_gst import _ar_phone_e164, invoice_whatsapp_message
+from blueprints.reports_gst import _ar_balance, _ar_phone_e164, invoice_whatsapp_message
 from core import customer_dupes
 from core.auth import admin_required, get_current_user
 from core.customer_pricing import lock_arc_prices
@@ -1032,10 +1032,10 @@ def sale_invoice(sid):
     balance_due = sale_balance_due(sale)
     auto_print = request.args.get("auto_print") == "1"
     wa_phone = _ar_phone_e164(sale["Phone"]) if sale["Status"] not in ("Draft", "Cancelled") else None
-    wa_message = invoice_whatsapp_message(sale, sale["CustomerName"], balance_due) if wa_phone else None
+    wa_message = invoice_whatsapp_message(sale, sale["CustomerName"]) if wa_phone else None
     return render_template("invoice.html", sale=sale, lines=lines, company=company, amount_words=words,
                             balance_due=balance_due, auto_print=auto_print, wa_phone=wa_phone,
-                            wa_message=wa_message)
+                            wa_message=wa_message, wa_due=_ar_balance(sale))
 
 
 @bp.route("/sales/<int:sid>/invoice/thermal")

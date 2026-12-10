@@ -127,38 +127,34 @@ class ARReminderLogTests(DBTestCase):
         self.assertIn("(UPI)", msg)
 
 
-class ARGstBalanceTests(DBTestCase):
-    """The AR figures must match the invoice PDF: GST-inclusive total minus received."""
+class ARPreGstBalanceTests(DBTestCase):
+    """AR chases taxable value minus received - GST is not part of the due."""
 
     def setUp(self):
         super().setUp()
         self.cust = self.make_customer("GST Co")
         db.execute("UPDATE Customers SET Phone='9876543210' WHERE CustomerID=?", (self.cust,))
+        db.execute("UPDATE CompanySettings SET UpiId='shop@bank' WHERE SettingsID=1")
         self.sale_id = db.execute("""INSERT INTO Sales (InvoiceNumber, CustomerID, SaleDate, Status,
                     TotalAmount, AmountReceived, TaxableAmount) VALUES ('INV-GST', ?, ?, 'Completed', 1180, 300, 1000)""",
                                   (self.cust, (date.today() - timedelta(days=20)).isoformat()))
 
-    def rows(self):
-        with appmod.app.test_request_context():
-            return appmod.get_ar_invoice_rows()
+    def test_ar_page_invoice_page_and_credit_block_agree_on_the_pre_gst_balance(self):
+        client = self.make_admin_client()
+        for url in ("/reports/accounts-receivable?view=invoices", f"/sales/{self.sale_id}/invoice"):
+            html = client.get(url).data.decode()
+            self.assertIn("outstanding balance of ₹700.00", html, url)
+            self.assertIn("Invoice value ₹1,000.00", html, url)
+        self.assertEqual(appmod.get_customer_due_info(self.cust)["due"], 700)
 
-    def test_reminder_and_rows_report_the_gst_inclusive_balance(self):
-        self.assertEqual(self.rows()[0]["Due"], 880)
-        html = self.make_admin_client().get("/reports/accounts-receivable?view=invoices").data.decode()
-        self.assertIn("outstanding balance of ₹880.00", html)
-        self.assertIn("Invoice value ₹1,180.00", html)
-        self.assertEqual(appmod.get_customer_due_info(self.cust)["due"], 880)
-
-    def test_reverse_charge_invoice_is_due_on_product_value_only(self):
-        db.execute("UPDATE Sales SET ReverseCharge=1 WHERE SaleID=?", (self.sale_id,))
-        self.assertEqual(self.rows()[0]["Due"], 700)
-
-    def test_gst_still_unpaid_stays_listed_and_is_logged_by_an_account_reminder(self):
+    def test_gst_alone_is_not_chased(self):
         db.execute("UPDATE Sales SET AmountReceived=1000 WHERE SaleID=?", (self.sale_id,))
-        self.assertEqual(self.rows()[0]["Due"], 180)
-        self.make_admin_client().post("/reports/accounts-receivable/remind",
-                                      data={"customer_id": str(self.cust), "channel": "WhatsApp"})
-        self.assertEqual(db.query("SELECT SaleID FROM ARReminderLog", one=True)["SaleID"], self.sale_id)
+        with appmod.app.test_request_context():
+            self.assertEqual(appmod.get_ar_invoice_rows(), [])
+        client = self.make_admin_client()
+        self.assertNotIn(b'js-wa-qr"', client.get(f"/sales/{self.sale_id}/invoice").data)
+        url = f"/reports/accounts-receivable/upi-qr?customer_id={self.cust}&sale_id={self.sale_id}"
+        self.assertEqual(client.get(url).status_code, 404)
 
     def test_invoice_pdf_access_follows_accounts_receivable_or_sales(self):
         db.execute("DELETE FROM RoleTabPermissions WHERE Role='Manager'")
@@ -198,10 +194,10 @@ class ARAccountMessageAndUpiTests(DBTestCase):
         message = self.remind()["customer"]["message"]
         self.assertTrue(message.startswith("Follow-up #2: "))
         self.assertLess(message.index("Invoice INV-A"), message.index("Invoice INV-B"))
-        self.assertIn("Total ₹1,180.00, Received ₹300.00, Balance ₹880.00", message)
-        self.assertIn("Total balance due: ₹1,470.00", message)
+        self.assertIn("Taxable Value ₹1,000.00, Received ₹300.00, Balance ₹700.00", message)
+        self.assertIn("Total balance due: ₹1,200.00", message)
         html = self.client.get("/reports/accounts-receivable?view=summary&q=INV-B").data.decode()
-        self.assertIn("Total balance due: ₹1,470.00", html)
+        self.assertIn("Total balance due: ₹1,200.00", html)
 
     def test_remind_returns_updated_counts_for_the_invoice_and_the_customer(self):
         data = self.remind(sale_id=str(self.first))
@@ -227,7 +223,7 @@ class ARAccountMessageAndUpiTests(DBTestCase):
         self.assertEqual(self.client.get(url).status_code, 404)
         self.assertNotIn(b"js-wa-qr\"", self.client.get("/reports/accounts-receivable?view=summary").data)
         self.set_upi()
-        for suffix, amount, note in (("", 1470, "Account dues"), (f"&sale_id={self.first}", 880, "Invoice INV-A")):
+        for suffix, amount, note in (("", 1200, "Account dues"), (f"&sale_id={self.first}", 700, "Invoice INV-A")):
             with mock.patch("upi_qr.build_upi_qr_png", wraps=upi_qr.build_upi_qr_png) as build:
                 resp = self.client.get(url + suffix)
             self.assertEqual(resp.mimetype, "image/png")
