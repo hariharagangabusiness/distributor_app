@@ -6,7 +6,7 @@ import os
 import re
 import uuid
 from core.auth import admin_required, get_current_user
-from core.helpers import MONTH_NAMES, UPLOAD_ROOT, _pdf_data_table, _selected_month_from_request, expiring_documents, format_date_dmy, get_company_settings, get_company_target_summary, get_effective_columns, get_employee_month_target_progress, low_stock_products, over_stock_products, today_str, true_product_qty_sold, upcoming_maintenance
+from core.helpers import MONTH_NAMES, UPLOAD_ROOT, _pdf_data_table, _selected_month_from_request, due_amount_sql, expiring_documents, format_date_dmy, get_company_settings, get_company_target_summary, get_effective_columns, get_employee_month_target_progress, low_stock_products, over_stock_products, sale_due_amount, today_str, true_product_qty_sold, upcoming_maintenance
 from datetime import date, datetime, timedelta
 from flask import flash, jsonify, redirect, render_template, request, send_from_directory, url_for
 from formatting import indian_number_format
@@ -662,9 +662,11 @@ def get_ar_base_rows():
     Only Completed sales count (not Draft - it isn't billed/sent to the
     customer yet, so there's nothing yet to chase payment for; not
     Cancelled - it never was)."""
-    return db.query("""
+    due = due_amount_sql("s.")
+    return db.query(f"""
         SELECT s.SaleID, s.InvoiceNumber, s.SaleDate, s.PaymentDueDate, s.PaymentStatus,
-               s.TotalAmount, s.TaxableAmount, s.AmountReceived, (s.TaxableAmount - s.AmountReceived) AS Due,
+               s.TotalAmount, s.TaxableAmount, s.AmountReceived, ({due} - s.AmountReceived) AS Due,
+               {due} AS DueAmount,
                c.CustomerID, c.CustomerName, c.Phone, c.Zone, c.AccountNumber,
                p.CustomerName AS ParentCustomerName, p.AccountNumber AS ParentAccountNumber,
                e.EmployeeName
@@ -673,7 +675,7 @@ def get_ar_base_rows():
         LEFT JOIN Customers p ON p.CustomerID = c.ParentCustomerID
         LEFT JOIN Employees e ON e.EmployeeID = s.EmployeeID
         WHERE s.Status = 'Completed' AND c.IsUnassignedBucket = 0
-          AND (s.TaxableAmount - s.AmountReceived) > 0.005
+          AND ({due} - s.AmountReceived) > 0.005
         ORDER BY s.PaymentDueDate IS NULL, s.PaymentDueDate, s.SaleDate
     """)
 
@@ -818,9 +820,9 @@ def _ar_payment_bits(payments):
                      for d, a, m in payments or [])
 
 
-def _ar_history_summary(taxable, received, payments):
+def _ar_history_summary(invoice_value, received, payments):
     """One-line-per-fact transaction summary for a reminder message."""
-    lines = [f"Invoice value ₹{indian_number_format(taxable)}, received so far ₹{indian_number_format(received)}."]
+    lines = [f"Invoice value ₹{indian_number_format(invoice_value)}, received so far ₹{indian_number_format(received)}."]
     if payments:
         lines.append("Recent payments: " + _ar_payment_bits(payments) + ".")
     else:
@@ -878,7 +880,7 @@ def invoice_whatsapp_message(sale, customer_name, balance_due):
                 f"{settings['CompanyName'] or 'us'}. Thank you for your business.")
     return _ar_reminder_message(
         customer_name, balance_due, sale["InvoiceNumber"], followup_no=attempts + 1 if attempts else None,
-        history=_ar_history_summary(sale["TaxableAmount"], sale["AmountReceived"], payments),
+        history=_ar_history_summary(sale_due_amount(sale), sale["AmountReceived"], payments),
         sale=sale, payments=payments)
 
 
@@ -926,7 +928,7 @@ def get_ar_reminder_flags(invoice_rows, customer_summary):
         r["ReminderMessage"] = _ar_reminder_message(
             r["CustomerName"], r["Due"], r["InvoiceNumber"], r["AgeDays"],
             followup_no=r["ContactAttempts"] + 1,
-            history=_ar_history_summary(r["TaxableAmount"], r["AmountReceived"], pay_hist.get(r["SaleID"])),
+            history=_ar_history_summary(r["DueAmount"], r["AmountReceived"], pay_hist.get(r["SaleID"])),
             sale=r, payments=pay_hist.get(r["SaleID"]))
         if due:
             customer_due[r["CustomerID"]] = True
@@ -971,8 +973,8 @@ def ar_remind():
         sale_ids = [sale_id]
     else:
         sale_ids = [r["SaleID"] for r in db.query(
-            """SELECT SaleID FROM Sales WHERE CustomerID=? AND Status='Completed'
-               AND (TaxableAmount - AmountReceived) > 0.005""", (customer_id,))] or [None]
+            f"""SELECT SaleID FROM Sales WHERE CustomerID=? AND Status='Completed'
+               AND ({due_amount_sql()} - AmountReceived) > 0.005""", (customer_id,))] or [None]
 
     with db.transaction():
         for sid in sale_ids:
@@ -1064,10 +1066,8 @@ def accounts_receivable():
       - salesperson: dues rolled up by the salesperson (Employee) on the sale.
     Only Completed sales count (Draft isn't billed yet, Cancelled never was).
 
-    Due is TaxableAmount - AmountReceived (the product value only), not TotalAmount (which
-    includes GST) - AmountReceived. This matches how Balance Due already works on the Sale
-    form's Reverse Charge calculation: GST collected on an invoice isn't money the business
-    keeps as revenue owed to it, so it doesn't belong in what's chased as "due" here."""
+    Due is sale_due_amount() - AmountReceived: the GST-inclusive invoice total (product value
+    only under Reverse Charge), so it matches Balance Due on the invoice PDF."""
     view = request.args.get("view", "summary")
     today_iso = date.today().isoformat()
     pay_date_from = (request.args.get("from") or "").strip()

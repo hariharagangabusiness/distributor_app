@@ -16,7 +16,7 @@ class CustomerLedgerHelperTests(DBTestCase):
 
     def get_sales_asc(self, customer_id):
         return db.query("""SELECT s.SaleID, s.InvoiceNumber, s.SaleDate, s.Status, s.PaymentStatus,
-                         s.TaxableAmount, s.TotalAmount, s.AmountReceived,
+                         s.TaxableAmount, s.TotalAmount, s.ReverseCharge, s.AmountReceived,
                          (s.TaxableAmount - s.AmountReceived) AS Due
                          FROM Sales s WHERE s.CustomerID=? AND s.Status<>'Cancelled'
                          ORDER BY s.SaleDate, s.SaleID""", (customer_id,))

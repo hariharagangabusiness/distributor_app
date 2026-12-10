@@ -82,6 +82,9 @@ def require_login():
         return redirect(url_for("location_consent", next=request.path))
     if user["Role"] != "Admin":
         tab_key = _tab_key_for_path(request.path)
+        # Accounts Receivable staff attach the invoice PDF to reminders without needing Sales.
+        if endpoint == "sale_invoice_pdf" and user_can_access(user, "accounts_receivable"):
+            return
         if tab_key and not user_can_access(user, tab_key):
             flash("You don't have access to that section. Ask an Admin to enable it for your "
                   "role under Settings › Access Control.", "error")
