@@ -6,9 +6,9 @@ import os
 import re
 import uuid
 from core.auth import admin_required, get_current_user
-from core.helpers import MONTH_NAMES, UPLOAD_ROOT, _pdf_data_table, _selected_month_from_request, due_amount_sql, expiring_documents, format_date_dmy, get_company_settings, get_company_target_summary, get_effective_columns, get_employee_month_target_progress, low_stock_products, over_stock_products, sale_due_amount, today_str, true_product_qty_sold, upcoming_maintenance
+from core.helpers import MONTH_NAMES, UPLOAD_ROOT, _pdf_data_table, _selected_month_from_request, due_amount_sql, expiring_documents, format_date_dmy, get_company_settings, get_company_target_summary, get_effective_columns, get_employee_month_target_progress, low_stock_products, over_stock_products, sale_balance_due, sale_due_amount, today_str, true_product_qty_sold, upcoming_maintenance
 from datetime import date, datetime, timedelta
-from flask import flash, jsonify, redirect, render_template, request, send_from_directory, url_for
+from flask import Response, abort, flash, jsonify, redirect, render_template, request, send_from_directory, url_for
 from formatting import indian_number_format
 from werkzeug.utils import secure_filename
 
@@ -831,8 +831,11 @@ def _ar_history_summary(invoice_value, received, payments):
 
 
 def _ar_reminder_message(customer_name, due_amount, invoice_number=None, age_days=None,
-                         followup_no=None, history=None, sale=None, payments=None):
-    """The Admin's WhatsApp template (invoice-level messages only - its invoice placeholders mean
+                         followup_no=None, history=None, sale=None, payments=None, invoices=None):
+    """`invoices` (get_ar_invoice_rows() dicts) makes it a whole-account reminder listing each one.
+    The company UPI ID, when configured, is added to every variant.
+
+    The Admin's WhatsApp template (invoice-level messages only - its invoice placeholders mean
     nothing for a whole-account reminder), else the built-in wording. `sale` needs SaleDate,
     TotalAmount and AmountReceived."""
     settings = get_company_settings()
@@ -851,7 +854,8 @@ def _ar_reminder_message(customer_name, due_amount, invoice_number=None, age_day
             "company_name": company_name,
         }
         # Single pass, known names only: a stray brace or a "{...}" inside a name is left as typed.
-        return re.sub(r"\{(%s)\}" % "|".join(values), lambda m: str(values[m.group(1)]), template)
+        return _ar_with_upi(re.sub(r"\{(%s)\}" % "|".join(values), lambda m: str(values[m.group(1)]), template),
+                            settings["UpiId"])
     amount = indian_number_format(due_amount)
     if invoice_number:
         age_note = f", which is now {age_days} day(s) overdue" if age_days else ""
@@ -860,13 +864,25 @@ def _ar_reminder_message(customer_name, due_amount, invoice_number=None, age_day
         due_note = "on your account with us"
     prefix = f"Follow-up #{followup_no}: " if followup_no else ""
     history_note = f"{history}\n\n" if history else ""
-    return (f"{prefix}This is a reminder from {company_name} that an outstanding balance of ₹{amount} remains due "
+    if invoices:
+        # shortcut: every open invoice goes into one wa.me URL; cap the list if very long ones fail to open.
+        history_note = "Open invoices:\n" + "\n".join(
+            f"{n}. Invoice {r['InvoiceNumber']} dated {format_date_dmy(r['SaleDate'])}: "
+            f"Total ₹{indian_number_format(r['DueAmount'])}, Received ₹{indian_number_format(r['AmountReceived'])}, "
+            f"Balance ₹{indian_number_format(r['Due'])}"
+            for n, r in enumerate(sorted(invoices, key=lambda r: (r["SaleDate"], r["SaleID"])), 1)
+        ) + f"\n\nTotal balance due: ₹{amount}\n\n"
+    return _ar_with_upi((f"{prefix}This is a reminder from {company_name} that an outstanding balance of ₹{amount} remains due "
             f"{due_note}.\n\n{history_note}"
             "We kindly request you to arrange for the settlement at your earliest convenience. Our bank "
             "account details and UPI QR code are provided on the invoice for easy payment. If you have "
             "already processed this payment, please disregard this message and share the transaction "
             "reference details.\n\n"
-            "Thank you for your prompt attention.")
+            "Thank you for your prompt attention."), settings["UpiId"])
+
+
+def _ar_with_upi(message, upi_id):
+    return f"{message}\n\nUPI ID: {upi_id}" if upi_id and upi_id not in message else message
 
 
 def invoice_whatsapp_message(sale, customer_name, balance_due):
@@ -935,18 +951,21 @@ def get_ar_reminder_flags(invoice_rows, customer_summary):
         else:
             customer_due.setdefault(r["CustomerID"], False)
 
-    # An account-level click logs one row per invoice in a single transaction, so a customer's
-    # attempt count is its busiest invoice's count, not the sum across invoices.
-    customer_attempts = {}
-    for r in invoice_rows:
-        customer_attempts[r["CustomerID"]] = max(customer_attempts.get(r["CustomerID"], 0), r["ContactAttempts"])
+    # The account message covers every open invoice, even when a search narrowed the rows shown.
+    open_invoices = {}
+    for r in get_ar_invoice_rows():
+        open_invoices.setdefault(r["CustomerID"], []).append(r)
 
     for c in customer_summary:
         c["TelLink"] = _ar_phone_e164(c["Phone"])
         c["ReminderDue"] = customer_due.get(c["CustomerID"], False)
-        c["ContactAttempts"] = customer_attempts.get(c["CustomerID"], 0)
-        c["ReminderMessage"] = _ar_reminder_message(c["CustomerName"], c["due"],
-                                                    followup_no=c["ContactAttempts"] + 1)
+        # An account-level click logs one row per invoice in a single transaction, so a customer's
+        # attempt count is its busiest invoice's count, not the sum across invoices.
+        mine = open_invoices.get(c["CustomerID"], [])
+        c["ContactAttempts"] = max((attempts.get(r["SaleID"], 0) for r in mine), default=0)
+        c["ReminderMessage"] = _ar_reminder_message(
+            c["CustomerName"], round(sum(r["Due"] for r in mine), 2),
+            followup_no=c["ContactAttempts"] + 1, invoices=mine)
 
     return threshold
 
@@ -956,6 +975,7 @@ def ar_remind():
     """Fire-and-forget logging call from the Call/WhatsApp buttons - the browser has already
     (or is about to) navigate to tel:/wa.me on its own; this just records that it happened, for
     the 'Reminder due' flag and an audit trail. Never blocks or redirects the actual call/chat.
+    Returns the customer's and each open invoice's new count/message so the page can update in place.
 
     An account-level reminder (Customer Summary tab - no sale_id passed) logs one row per
     invoice currently contributing to that customer's due balance, not a single account-wide
@@ -982,7 +1002,38 @@ def ar_remind():
                         VALUES (?,?,?,?,?)""",
                        (customer_id, sid, channel, user["UserID"] if user else None,
                         user["Username"] if user else None))
-    return jsonify({"ok": True})
+
+    base = [r for r in get_ar_base_rows() if r["CustomerID"] == customer_id]
+    rows, summary = get_ar_invoice_rows(base), get_ar_customer_summary(base)
+    get_ar_reminder_flags(rows, summary)
+
+    def state(r):
+        return {"contacts": r["ContactAttempts"], "due": r["ReminderDue"], "message": r["ReminderMessage"]}
+    return jsonify({"ok": True, "customer": state(summary[0]) if summary else None,
+                    "invoices": {str(r["SaleID"]): state(r) for r in rows}})
+
+
+@bp.route("/reports/accounts-receivable/upi-qr")
+def ar_upi_qr():
+    """UPI QR for exactly what's owed: one invoice (sale_id), else all the customer's open ones."""
+    from upi_qr import build_upi_qr_png
+    customer_id = request.args.get("customer_id", type=int)
+    sale_id = request.args.get("sale_id", type=int)
+    company = get_company_settings()
+    if not company["UpiId"] or not customer_id:
+        abort(404)
+    if sale_id:
+        sale = db.query("""SELECT * FROM Sales WHERE SaleID=? AND CustomerID=?
+                         AND Status NOT IN ('Draft', 'Cancelled')""", (sale_id, customer_id), one=True)
+        balance = sale_balance_due(sale) if sale else 0
+        note = f"Invoice {sale['InvoiceNumber']}" if sale else None
+    else:
+        balance = round(sum(r["Due"] for r in get_ar_base_rows() if r["CustomerID"] == customer_id), 2)
+        note = "Account dues"
+    if balance <= 0:
+        abort(404)
+    png = build_upi_qr_png(company["UpiId"], company["CompanyName"], balance, note)
+    return Response(png, mimetype="image/png", headers={"Cache-Control": "no-store"})
 
 
 @bp.route("/reports/accounts-receivable/notes", methods=["GET"])
@@ -1226,6 +1277,7 @@ def accounts_receivable():
     reminders_due_count = len({r["CustomerID"] for r in invoice_rows if r["ReminderDue"]})
 
     return render_template("accounts_receivable.html", view=view, today=today_iso,
+                            upi_id=get_company_settings()["UpiId"],
                             total_due=total_due, customer_count=customer_count,
                             customer_summary=customer_summary, aging_rows=aging_rows,
                             aging_totals=aging_totals, invoice_rows=invoice_rows,

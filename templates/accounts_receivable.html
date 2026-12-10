@@ -47,7 +47,7 @@
     <thead><tr><th>Account #</th><th>Customer</th><th>Phone</th><th>Zone</th><th>Parent Account</th><th># Invoices</th><th>Taxable Value</th><th>Invoiced (incl. GST)</th><th>Received</th><th>Due</th><th data-sort-type="date">Oldest Due Since</th><th class="no-sort"></th></tr></thead>
     <tbody>
       {% for c in customer_summary %}
-      <tr>
+      <tr data-customer-id="{{ c.CustomerID }}">
         <td data-label="Account #" class="text-muted small">{{ c.AccountNumber or '-' }}</td>
         <td data-label="Customer">{{ c.CustomerName }}</td>
         <td data-label="Phone">{{ c.Phone or '-' }}</td>
@@ -59,8 +59,8 @@
         <td data-label="Received">{{ (c.received)|inr(2) }}</td>
         <td data-label="Due" class="text-danger fw-bold">{{ (c.due)|inr(2) }}</td>
         <td data-label="Oldest Due Since">{{ c.oldest_due_date|dmy if c.oldest_due_date else '-' }}
-          {% if c.ReminderDue %}<div class="badge text-bg-danger">Reminder due</div>{% endif %}
-          {% if c.ContactAttempts %}<div class="badge text-bg-secondary">{{ c.ContactAttempts }} contact{{ '' if c.ContactAttempts == 1 else 's' }}</div>{% endif %}</td>
+          {% if c.ReminderDue %}<div class="badge text-bg-danger js-ar-due">Reminder due</div>{% endif %}
+          <div class="badge text-bg-secondary js-ar-contacts{% if not c.ContactAttempts %} d-none{% endif %}">{{ c.ContactAttempts }} contact{{ '' if c.ContactAttempts == 1 else 's' }}</div></td>
         <td>
           <button type="button" class="btn btn-sm btn-outline-secondary mobile-btn-full js-ar-notes"
                   data-customer-id="{{ c.CustomerID }}" data-title="{{ c.CustomerName }}" title="Notes &amp; history"><i class="bi bi-journal-text"></i></button>
@@ -68,8 +68,14 @@
           <a href="tel:+{{ c.TelLink }}" class="btn btn-sm btn-outline-brand mobile-btn-full js-ar-remind"
              data-customer-id="{{ c.CustomerID }}" data-channel="Call" title="Call {{ c.CustomerName }}"><i class="bi bi-telephone"></i></a>
           <a href="https://wa.me/{{ c.TelLink }}?text={{ c.ReminderMessage|urlencode }}" target="_blank" rel="noopener"
-             class="btn btn-sm btn-outline-success mobile-btn-full js-ar-remind"
+             class="btn btn-sm btn-outline-success mobile-btn-full js-ar-remind js-ar-wa-text" data-phone="{{ c.TelLink }}"
              data-customer-id="{{ c.CustomerID }}" data-channel="WhatsApp" title="WhatsApp {{ c.CustomerName }}"><i class="bi bi-whatsapp"></i></a>
+          {% if upi_id %}
+          <button type="button" class="btn btn-sm btn-outline-success mobile-btn-full js-wa-qr"
+                  data-qr-url="{{ url_for('ar_upi_qr', customer_id=c.CustomerID) }}" data-ref="{{ c.AccountNumber or c.CustomerID }}"
+                  data-phone="{{ c.TelLink }}" data-message="{{ c.ReminderMessage }}"
+                  data-customer-id="{{ c.CustomerID }}" data-channel="WhatsApp"><i class="bi bi-qr-code"></i> Send with UPI QR</button>
+          {% endif %}
           {% else %}
           <span class="text-muted small">No phone</span>
           {% endif %}
@@ -132,8 +138,8 @@
 </div>
 <div class="card">
   <div class="card-header">Invoice-wise Due Detail ({{ invoice_rows|length }}) <span class="text-muted small fw-normal">— click a column heading to sort</span>
-    <div class="text-muted small fw-normal mt-1"><strong>Send PDF on WhatsApp</strong> shares the invoice PDF (on a computer it
-      downloads the PDF and opens the chat, ready to attach). <strong>Text Only</strong> opens the chat with just the message.
+    <div class="text-muted small fw-normal mt-1"><strong>Send PDF on WhatsApp</strong> downloads the invoice PDF
+      and opens that customer's chat; attach the file there. <strong>Text Only</strong> opens the chat with just the message.
       Tick several rows' checkboxes to send WhatsApp reminders to each of those customers, one chat per click.</div>
   </div>
   <div class="table-responsive">
@@ -141,7 +147,7 @@
     <thead><tr><th class="no-sort">{% if invoice_rows|selectattr('TelLink')|list %}<input type="checkbox" id="ar-select-all" title="Select all with a phone number">{% endif %}</th><th>Invoice #</th><th>Account #</th><th>Customer</th><th data-sort-type="date">Sale Date</th><th data-sort-type="date">Due Date</th><th>Age (days)</th><th>Status</th><th>Taxable Value</th><th>Total (incl. GST)</th><th>Received</th><th>Due</th><th class="no-sort"></th></tr></thead>
     <tbody>
       {% for r in invoice_rows %}
-      <tr>
+      <tr data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}">
         <td data-label="Select">{% if r.TelLink %}<input type="checkbox" class="js-ar-bulk-select" aria-label="Select {{ r.CustomerName }}'s invoice {{ r.InvoiceNumber }}">{% endif %}</td>
         <td data-label="Invoice #">{{ r.InvoiceNumber }}</td>
         <td data-label="Account #" class="text-muted small">{{ r.AccountNumber or '-' }}</td>
@@ -149,8 +155,8 @@
         <td data-label="Sale Date">{{ r.SaleDate|dmy }}</td>
         <td data-label="Due Date">{{ r.PaymentDueDate|dmy if r.PaymentDueDate else '-' }}</td>
         <td data-label="Age (days)" class="{% if r.AgeDays > 90 %}text-danger fw-bold{% elif r.AgeDays > 30 %}text-warning{% endif %}">{{ r.AgeDays }}
-          {% if r.ReminderDue %}<div class="badge text-bg-danger">Reminder due</div>{% endif %}
-          {% if r.ContactAttempts %}<div class="badge text-bg-secondary" title="Times this invoice has been contacted">{{ r.ContactAttempts }} contact{{ '' if r.ContactAttempts == 1 else 's' }}</div>{% endif %}</td>
+          {% if r.ReminderDue %}<div class="badge text-bg-danger js-ar-due">Reminder due</div>{% endif %}
+          <div class="badge text-bg-secondary js-ar-contacts{% if not r.ContactAttempts %} d-none{% endif %}" title="Times this invoice has been contacted">{{ r.ContactAttempts }} contact{{ '' if r.ContactAttempts == 1 else 's' }}</div></td>
         <td data-label="Status"><span class="badge {% if r.PaymentStatus=='Partial' %}text-bg-warning{% else %}text-bg-danger{% endif %}">{{ r.PaymentStatus }}</span></td>
         <td data-label="Taxable Value">{{ (r.TaxableAmount)|inr(2) }}</td>
         <td data-label="Total (incl. GST)">{{ (r.TotalAmount)|inr(2) }}</td>
@@ -165,13 +171,19 @@
           <a href="tel:+{{ r.TelLink }}" class="btn btn-sm btn-outline-brand mobile-btn-full js-ar-remind"
              data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="Call" title="Call {{ r.CustomerName }}"><i class="bi bi-telephone"></i></a>
           <a href="https://wa.me/{{ r.TelLink }}?text={{ r.ReminderMessage|urlencode }}" target="_blank" rel="noopener"
-             class="btn btn-sm btn-outline-success mobile-btn-full js-ar-remind js-ar-remind-wa-invoice"
+             class="btn btn-sm btn-outline-success mobile-btn-full js-ar-remind js-ar-remind-wa-invoice js-ar-wa-text" data-phone="{{ r.TelLink }}"
              data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="WhatsApp"
              title="Text only (WhatsApp)" aria-label="Text only (WhatsApp)"><i class="bi bi-whatsapp"></i> Text Only</a>
           <button type="button" class="btn btn-sm btn-success mobile-btn-full js-wa-pdf"
                   data-pdf-url="{{ url_for('sale_invoice_pdf', sid=r.SaleID) }}" data-invoice-no="{{ r.InvoiceNumber }}"
                   data-phone="{{ r.TelLink }}" data-message="{{ r.ReminderMessage }}"
                   data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="WhatsApp"><i class="bi bi-file-earmark-arrow-up"></i> Send PDF on WhatsApp</button>
+          {% if upi_id %}
+          <button type="button" class="btn btn-sm btn-outline-success mobile-btn-full js-wa-qr"
+                  data-qr-url="{{ url_for('ar_upi_qr', customer_id=r.CustomerID, sale_id=r.SaleID) }}" data-ref="{{ r.InvoiceNumber }}"
+                  data-phone="{{ r.TelLink }}" data-message="{{ r.ReminderMessage }}"
+                  data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="WhatsApp"><i class="bi bi-qr-code"></i> Send with UPI QR</button>
+          {% endif %}
           <a href="{{ url_for('sale_invoice_pdf', sid=r.SaleID) }}" target="_blank" rel="noopener"
              class="btn btn-sm btn-outline-secondary mobile-btn-full"
              title="Open the invoice PDF in another tab, ready to attach to WhatsApp yourself"><i class="bi bi-file-earmark-pdf"></i></a>
@@ -349,7 +361,26 @@
         csrfMeta ? { 'X-CSRFToken': csrfMeta.content } : {}),
       body: body.toString(),
       keepalive: true,
-    }).catch(function () { /* best-effort logging only - the call/chat itself already opened */ });
+    }).then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (d) { if (d) refresh(el.dataset.customerId, d); })
+      .catch(function () { /* best-effort logging only - the call/chat itself already opened */ });
+  }
+
+  // Applies ar_remind()'s new counts and messages to this customer's rows (summary and invoice-wise).
+  function refresh(customerId, d) {
+    document.querySelectorAll('tr[data-customer-id="' + customerId + '"]').forEach(function (tr) {
+      var info = tr.dataset.saleId ? d.invoices[tr.dataset.saleId] : d.customer;
+      if (!info) return;
+      var count = tr.querySelector('.js-ar-contacts');
+      count.textContent = info.contacts + (info.contacts === 1 ? ' contact' : ' contacts');
+      count.classList.toggle('d-none', !info.contacts);
+      var flag = tr.querySelector('.js-ar-due');
+      if (flag && !info.due) flag.remove();
+      tr.querySelectorAll('.js-wa-pdf, .js-wa-qr').forEach(function (b) { b.dataset.message = info.message; });
+      tr.querySelectorAll('a.js-ar-wa-text').forEach(function (a) {
+        a.href = 'https://wa.me/' + a.dataset.phone + '?text=' + encodeURIComponent(info.message);
+      });
+    });
   }
 
   document.addEventListener('click', function (e) {
@@ -359,7 +390,7 @@
     // No preventDefault() - the anchor's own href (tel:/wa.me) navigates as normal.
   });
 
-  // Fired by whatsapp-share.js once the PDF has actually been shared/downloaded.
+  // Fired by whatsapp-share.js once it has opened the chat for a PDF or QR send.
   document.addEventListener('wa-pdf-sent', function (e) { logReminder(e.target); });
 
   // Bulk WhatsApp reminders (Invoice-wise tab): select several invoices' checkboxes, then one
