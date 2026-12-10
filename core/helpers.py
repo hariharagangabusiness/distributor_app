@@ -90,6 +90,11 @@ def get_company_settings():
     return db.query("SELECT * FROM CompanySettings WHERE SettingsID=1", one=True)
 
 
+def today_ist():
+    """The business date in India, whatever timezone the server or developer machine runs in."""
+    return _now_ist().date()
+
+
 def today_str():
     return date.today().isoformat()
 
@@ -527,7 +532,7 @@ def get_customer_due_info(customer_id):
         d = r["PaymentDueDate"] or r["SaleDate"]
         if d and (oldest_due_date is None or d < oldest_due_date):
             oldest_due_date = d
-    days_overdue = (date.today() - date.fromisoformat(oldest_due_date)).days if oldest_due_date else 0
+    days_overdue = (today_ist() - date.fromisoformat(oldest_due_date)).days if oldest_due_date else 0
     return {"due": due, "oldest_due_date": oldest_due_date, "days_overdue": days_overdue}
 
 

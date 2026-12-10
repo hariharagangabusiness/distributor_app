@@ -9,12 +9,15 @@
   every day instead. A customer (Customer Summary tab) is flagged whenever
   any of their own invoices is, so both tabs always agree.
 """
-from datetime import date, timedelta
+from datetime import datetime, timedelta
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import upi_qr
+from blueprints import reports_gst
 
 from tests.base import DBTestCase, appmod, db
+from core.helpers import today_ist
 
 
 class PhoneNormalizationTests(DBTestCase):
@@ -48,7 +51,7 @@ class ARReminderLogTests(DBTestCase):
         super().setUp()
         self.cust = self.make_customer("Reminder Test Co")
         db.execute("UPDATE Customers SET Phone='9876543210' WHERE CustomerID=?", (self.cust,))
-        self.old_due_date = (date.today() - timedelta(days=20)).isoformat()
+        self.old_due_date = (today_ist() - timedelta(days=20)).isoformat()
         self.sale_id = self.make_sale(self.cust, 1000, 0, "INV-REM-1", self.old_due_date)
 
     def test_remind_logs_an_invoice_level_reminder(self):
@@ -118,7 +121,7 @@ class ARReminderLogTests(DBTestCase):
     def test_message_includes_transaction_history(self):
         db.execute("UPDATE Sales SET AmountReceived=300 WHERE SaleID=?", (self.sale_id,))
         db.execute("""INSERT INTO SalePayments (SaleID, PaymentDate, Amount, PaymentMethod)
-                    VALUES (?,?,?,?)""", (self.sale_id, date.today().isoformat(), 300, "UPI"))
+                    VALUES (?,?,?,?)""", (self.sale_id, today_ist().isoformat(), 300, "UPI"))
         msg = appmod._ar_reminder_message(
             "X", 700, "INV-REM-1", 20, followup_no=1,
             history=appmod._ar_history_summary(1000, 300, appmod._ar_payment_history([self.sale_id])[self.sale_id]))
@@ -137,7 +140,7 @@ class ARPreGstBalanceTests(DBTestCase):
         db.execute("UPDATE CompanySettings SET UpiId='shop@bank' WHERE SettingsID=1")
         self.sale_id = db.execute("""INSERT INTO Sales (InvoiceNumber, CustomerID, SaleDate, Status,
                     TotalAmount, AmountReceived, TaxableAmount) VALUES ('INV-GST', ?, ?, 'Completed', 1180, 300, 1000)""",
-                                  (self.cust, (date.today() - timedelta(days=20)).isoformat()))
+                                  (self.cust, (today_ist() - timedelta(days=20)).isoformat()))
 
     def test_ar_page_invoice_page_and_credit_block_agree_on_the_pre_gst_balance(self):
         client = self.make_admin_client()
@@ -179,7 +182,7 @@ class ARAccountMessageAndUpiTests(DBTestCase):
     def make_sale(self, invoice, days_ago, total, received, taxable):
         return db.execute("""INSERT INTO Sales (InvoiceNumber, CustomerID, SaleDate, Status, TotalAmount,
                     AmountReceived, TaxableAmount) VALUES (?, ?, ?, 'Completed', ?, ?, ?)""",
-                          (invoice, self.cust, (date.today() - timedelta(days=days_ago)).isoformat(),
+                          (invoice, self.cust, (today_ist() - timedelta(days=days_ago)).isoformat(),
                            total, received, taxable))
 
     def remind(self, **extra):
@@ -252,7 +255,7 @@ class ARReminderDueFlagTests(DBTestCase):
         db.execute("UPDATE Customers SET Phone='9876543210' WHERE CustomerID=?", (self.cust,))
 
     def test_invoice_past_threshold_with_no_reminder_is_flagged(self):
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         sale_id = self.make_sale(self.cust, 1000, 0, "INV-OLD-1", old_date)
         client = self.make_admin_client()
         resp = client.get("/reports/accounts-receivable?view=invoices")
@@ -261,14 +264,14 @@ class ARReminderDueFlagTests(DBTestCase):
         self.assertIn("1", html)  # the reminders-due stat card
 
     def test_invoice_under_threshold_is_not_flagged(self):
-        recent_date = (date.today() - timedelta(days=1)).isoformat()
+        recent_date = (today_ist() - timedelta(days=1)).isoformat()
         self.make_sale(self.cust, 1000, 0, "INV-NEW-1", recent_date)
         client = self.make_admin_client()
         resp = client.get("/reports/accounts-receivable?view=invoices")
         self.assertNotIn(b"Reminder due", resp.data)
 
     def test_a_recently_logged_reminder_clears_the_flag(self):
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         sale_id = self.make_sale(self.cust, 1000, 0, "INV-OLD-2", old_date)
         client = self.make_admin_client()
         client.post("/reports/accounts-receivable/remind",
@@ -278,14 +281,14 @@ class ARReminderDueFlagTests(DBTestCase):
         self.assertNotIn(b"Reminder due", resp.data)
 
     def test_customer_summary_tab_flags_the_account_once_its_oldest_due_date_is_old_enough(self):
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         self.make_sale(self.cust, 1000, 0, "INV-OLD-3", old_date)
         client = self.make_admin_client()
         resp = client.get("/reports/accounts-receivable?view=summary")
         self.assertIn(b"Reminder due", resp.data)
 
     def test_call_and_whatsapp_buttons_render_when_phone_is_present(self):
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         self.make_sale(self.cust, 1000, 0, "INV-OLD-4", old_date)
         client = self.make_admin_client()
         resp = client.get("/reports/accounts-receivable?view=invoices")
@@ -295,7 +298,7 @@ class ARReminderDueFlagTests(DBTestCase):
 
     def test_no_phone_shows_no_phone_instead_of_buttons_on_summary_tab(self):
         cust_no_phone = self.make_customer("No Phone Co")
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         self.make_sale(cust_no_phone, 500, 0, "INV-NOPHONE-1", old_date)
         client = self.make_admin_client()
         resp = client.get("/reports/accounts-receivable?view=summary")
@@ -308,7 +311,7 @@ class ARReminderDueFlagTests(DBTestCase):
         its click (so it always navigates straight to the chat, not fight a second popup for the
         browser's one-popup-per-click allowance) - the invoice PDF gets its own separate button/
         link instead."""
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         sale_id = self.make_sale(self.cust, 1000, 0, "INV-OLD-6", old_date)
         client = self.make_admin_client()
         resp = client.get("/reports/accounts-receivable?view=invoices")
@@ -323,7 +326,7 @@ class ARReminderDueFlagTests(DBTestCase):
         (The class name itself still appears elsewhere on the page, in the always-present JS that
         wires up that other tab's button - so this checks for an actual <a> tag carrying it,
         not just the substring.)"""
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         self.make_sale(self.cust, 1000, 0, "INV-OLD-7", old_date)
         client = self.make_admin_client()
         resp = client.get("/reports/accounts-receivable?view=summary")
@@ -356,7 +359,7 @@ class ARReminderDueFlagTests(DBTestCase):
 
     def test_raising_the_threshold_un_flags_an_invoice_that_was_previously_due(self):
         db.execute("UPDATE CompanySettings SET ARReminderOverdueDays=30 WHERE SettingsID=1")
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         self.make_sale(self.cust, 1000, 0, "INV-OLD-5", old_date)
         client = self.make_admin_client()
         resp = client.get("/reports/accounts-receivable?view=invoices")
@@ -367,9 +370,9 @@ class ARReminderDueFlagTests(DBTestCase):
         cooldown is ignored - a reminder logged a few days ago (well within the default 7-day
         threshold window) still leaves it flagged, since daily cadence only cares whether today's
         reminder has gone out yet."""
-        old_date = (date.today() - timedelta(days=25)).isoformat()  # AgeDays=25 > 14
+        old_date = (today_ist() - timedelta(days=25)).isoformat()  # AgeDays=25 > 14
         sale_id = self.make_sale(self.cust, 1000, 0, "INV-DAILY-1", old_date)
-        recent_sent_at = (date.today() - timedelta(days=3)).strftime("%Y-%m-%d 10:00:00")
+        recent_sent_at = (today_ist() - timedelta(days=3)).strftime("%Y-%m-%d 10:00:00")
         db.execute("""INSERT INTO ARReminderLog (CustomerID, SaleID, Channel, SentAt)
                     VALUES (?,?,?,?)""", (self.cust, sale_id, "Call", recent_sent_at))
         client = self.make_admin_client()
@@ -377,22 +380,38 @@ class ARReminderDueFlagTests(DBTestCase):
         self.assertIn(b"Reminder due", resp.data)
 
     def test_badly_overdue_invoice_already_reminded_today_is_not_due_again(self):
-        old_date = (date.today() - timedelta(days=25)).isoformat()
+        old_date = (today_ist() - timedelta(days=25)).isoformat()
         sale_id = self.make_sale(self.cust, 1000, 0, "INV-DAILY-2", old_date)
-        today_sent_at = date.today().strftime("%Y-%m-%d 09:00:00")
+        today_sent_at = datetime.now(ZoneInfo("UTC")).strftime("%Y-%m-%d %H:%M:%S")  # as SQLite stamps it
         db.execute("""INSERT INTO ARReminderLog (CustomerID, SaleID, Channel, SentAt)
                     VALUES (?,?,?,?)""", (self.cust, sale_id, "Call", today_sent_at))
         client = self.make_admin_client()
         resp = client.get("/reports/accounts-receivable?view=invoices")
         self.assertNotIn(b"Reminder due", resp.data)
 
+    def test_reminded_today_is_judged_by_the_indian_date_not_the_utc_one(self):
+        """00:30 IST on 15 June is still 14 June in UTC, which is how SentAt is stored."""
+        sale_id = self.make_sale(self.cust, 1000, 0, "INV-TZ", "2026-05-20")
+        now = datetime(2026, 6, 15, 0, 30, tzinfo=ZoneInfo("Asia/Kolkata"))
+        for sent_at_utc, still_due in (("2026-06-14 18:45:00", False),   # 00:15 IST today
+                                       ("2026-06-14 18:15:00", True)):   # 23:45 IST yesterday
+            db.execute("DELETE FROM ARReminderLog")
+            db.execute("INSERT INTO ARReminderLog (CustomerID, SaleID, Channel, SentAt) VALUES (?,?,'Call',?)",
+                       (self.cust, sale_id, sent_at_utc))
+            with mock.patch("core.helpers._now_ist", return_value=now), appmod.app.test_request_context():
+                rows = appmod.get_ar_invoice_rows()
+                reports_gst.get_ar_reminder_flags(rows, [])
+                self.assertEqual(rows[0]["AgeDays"], 26)
+                self.assertEqual(appmod.get_customer_due_info(self.cust)["days_overdue"], 26)
+            self.assertEqual(rows[0]["ReminderDue"], still_due, sent_at_utc)
+
     def test_moderately_overdue_invoice_still_follows_the_normal_cooldown_not_daily(self):
         """Between the threshold and ARReminderDailyAfterDays, a reminder logged a few days ago
         still clears the flag for the rest of that threshold-day window - only past
         ARReminderDailyAfterDays does it switch to daily."""
-        old_date = (date.today() - timedelta(days=10)).isoformat()  # threshold(7) < AgeDays(10) <= 14
+        old_date = (today_ist() - timedelta(days=10)).isoformat()  # threshold(7) < AgeDays(10) <= 14
         sale_id = self.make_sale(self.cust, 1000, 0, "INV-MID-1", old_date)
-        recent_sent_at = (date.today() - timedelta(days=3)).strftime("%Y-%m-%d 10:00:00")
+        recent_sent_at = (today_ist() - timedelta(days=3)).strftime("%Y-%m-%d 10:00:00")
         db.execute("""INSERT INTO ARReminderLog (CustomerID, SaleID, Channel, SentAt)
                     VALUES (?,?,?,?)""", (self.cust, sale_id, "Call", recent_sent_at))
         client = self.make_admin_client()
@@ -400,7 +419,7 @@ class ARReminderDueFlagTests(DBTestCase):
         self.assertNotIn(b"Reminder due", resp.data)
 
     def test_customer_summary_clears_once_its_only_overdue_invoice_is_reminded(self):
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         sale_id = self.make_sale(self.cust, 1000, 0, "INV-SYNC-1", old_date)
         client = self.make_admin_client()
         client.post("/reports/accounts-receivable/remind",
@@ -410,7 +429,7 @@ class ARReminderDueFlagTests(DBTestCase):
         self.assertNotIn(b"Reminder due", resp.data)
 
     def test_customer_summary_stays_flagged_while_a_second_invoice_is_unreminded(self):
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         sale_id = self.make_sale(self.cust, 1000, 0, "INV-SYNC-2", old_date)
         self.make_sale(self.cust, 500, 0, "INV-SYNC-3", old_date)  # left unreminded
         client = self.make_admin_client()
@@ -421,7 +440,7 @@ class ARReminderDueFlagTests(DBTestCase):
         self.assertIn(b"Reminder due", resp.data)
 
     def test_account_level_remind_clears_invoice_wise_flags_too(self):
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         self.make_sale(self.cust, 1000, 0, "INV-SYNC-4", old_date)
         self.make_sale(self.cust, 500, 0, "INV-SYNC-5", old_date)
         client = self.make_admin_client()
@@ -432,7 +451,7 @@ class ARReminderDueFlagTests(DBTestCase):
         self.assertNotIn(b"Reminder due", resp.data)
 
     def test_invoice_rows_with_a_phone_get_a_bulk_select_checkbox(self):
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         self.make_sale(self.cust, 1000, 0, "INV-OLD-8", old_date)
         no_phone_cust = self.make_customer("No Phone Co")
         self.make_sale(no_phone_cust, 500, 0, "INV-NOPHONE-2", old_date)
@@ -445,7 +464,7 @@ class ARReminderDueFlagTests(DBTestCase):
 
     def test_no_phones_at_all_skips_the_select_all_checkbox(self):
         no_phone_cust = self.make_customer("No Phone Co 2")
-        old_date = (date.today() - timedelta(days=20)).isoformat()
+        old_date = (today_ist() - timedelta(days=20)).isoformat()
         self.make_sale(no_phone_cust, 500, 0, "INV-NOPHONE-3", old_date)
         client = self.make_admin_client()
         resp = client.get("/reports/accounts-receivable?view=invoices")

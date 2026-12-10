@@ -6,7 +6,7 @@ import os
 import re
 import uuid
 from core.auth import admin_required, get_current_user
-from core.helpers import MONTH_NAMES, UPLOAD_ROOT, _pdf_data_table, _selected_month_from_request, expiring_documents, format_date_dmy, get_company_settings, get_company_target_summary, get_effective_columns, get_employee_month_target_progress, low_stock_products, over_stock_products, today_str, true_product_qty_sold, upcoming_maintenance
+from core.helpers import MONTH_NAMES, UPLOAD_ROOT, _pdf_data_table, _selected_month_from_request, expiring_documents, format_date_dmy, get_company_settings, get_company_target_summary, get_effective_columns, get_employee_month_target_progress, low_stock_products, over_stock_products, today_ist, today_str, true_product_qty_sold, upcoming_maintenance
 from datetime import date, datetime, timedelta
 from flask import Response, abort, flash, jsonify, redirect, render_template, request, send_from_directory, url_for
 from formatting import indian_number_format
@@ -648,7 +648,7 @@ def ar_age_days(d):
     if not d:
         return 0
     try:
-        return (date.today() - date.fromisoformat(d[:10])).days
+        return (today_ist() - date.fromisoformat(d[:10])).days
     except ValueError:
         return 0
 
@@ -924,11 +924,13 @@ def get_ar_reminder_flags(invoice_rows, customer_summary):
     settings = get_company_settings()
     threshold = settings["ARReminderOverdueDays"] or 7
     daily_after = settings["ARReminderDailyAfterDays"] or 14
-    cutoff = (date.today() - timedelta(days=threshold)).isoformat()
-    today_iso = date.today().isoformat()
+    cutoff = (today_ist() - timedelta(days=threshold)).isoformat()
+    today_iso = today_ist().isoformat()
 
     last_reminded = {r["SaleID"]: r["LastSentAt"] for r in db.query(
-        "SELECT SaleID, MAX(SentAt) AS LastSentAt FROM ARReminderLog WHERE SaleID IS NOT NULL GROUP BY SaleID")}
+        # SentAt is stored in UTC; compare it as IST (+5:30, no daylight saving) like today_iso.
+        """SELECT SaleID, datetime(MAX(SentAt), '+330 minutes') AS LastSentAt FROM ARReminderLog
+           WHERE SaleID IS NOT NULL GROUP BY SaleID""")}
 
     # Prior contact attempts per invoice (this click will be the next one), and recent payments.
     attempts = {r["SaleID"]: r["n"] for r in db.query(
@@ -1126,7 +1128,7 @@ def accounts_receivable():
     form's Reverse Charge calculation: GST collected on an invoice isn't money the business
     keeps as revenue owed to it, so it doesn't belong in what's chased as "due" here."""
     view = request.args.get("view", "summary")
-    today_iso = date.today().isoformat()
+    today_iso = today_ist().isoformat()
     pay_date_from = (request.args.get("from") or "").strip()
     pay_date_to = (request.args.get("to") or "").strip()
     q = (request.args.get("q") or "").strip()

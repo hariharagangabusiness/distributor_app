@@ -5,15 +5,16 @@ Receivable report's own definition, check_credit_block() must respect the
 and only ever block a non-Admin, and the /customers/<id>/due endpoint + the
 real /sales/new route must wire all of that together correctly.
 """
-from datetime import date, timedelta
+from datetime import timedelta
 
 from werkzeug.security import generate_password_hash
 
 from tests.base import DBTestCase, appmod, db
+from core.helpers import today_ist
 
 
 def iso_days_ago(n):
-    return (date.today() - timedelta(days=n)).isoformat()
+    return (today_ist() - timedelta(days=n)).isoformat()
 
 
 class CustomerCreditBlockTests(DBTestCase):
@@ -185,7 +186,7 @@ class CustomerCreditBlockTests(DBTestCase):
         client = self.make_staff_client()
         resp = client.post("/sales/new", data={
             "customer_id": str(cust), "customer_name": "Overdue Customer", "customer_zone": "",
-            "sale_date": date.today().isoformat(), "status": "Completed", "payment_status": "Unpaid",
+            "sale_date": today_ist().isoformat(), "status": "Completed", "payment_status": "Unpaid",
             "place_of_supply_code": "36", "cash_amount": "100", "bank_amount": "0",
             "product_id[]": [str(prod)], "qty[]": ["1"], "unit_price[]": ["100"],
         }, follow_redirects=True)
@@ -204,7 +205,7 @@ class CustomerCreditBlockTests(DBTestCase):
         client = self.make_admin_client()
         resp = client.post("/sales/new", data={
             "customer_id": str(cust), "customer_name": "Overdue Customer Admin", "customer_zone": "",
-            "sale_date": date.today().isoformat(), "status": "Completed", "payment_status": "Unpaid",
+            "sale_date": today_ist().isoformat(), "status": "Completed", "payment_status": "Unpaid",
             "place_of_supply_code": "36", "cash_amount": "100", "bank_amount": "0",
             "product_id[]": [str(prod)], "qty[]": ["1"], "unit_price[]": ["100"],
         }, follow_redirects=True)
