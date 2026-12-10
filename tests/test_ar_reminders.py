@@ -10,6 +10,9 @@
   any of their own invoices is, so both tabs always agree.
 """
 from datetime import date, timedelta
+from unittest import mock
+
+import upi_qr
 
 from tests.base import DBTestCase, appmod, db
 
@@ -53,7 +56,7 @@ class ARReminderLogTests(DBTestCase):
         resp = client.post("/reports/accounts-receivable/remind",
                             data={"customer_id": str(self.cust), "sale_id": str(self.sale_id), "channel": "Call"})
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.get_json(), {"ok": True})
+        self.assertTrue(resp.get_json()["ok"])
         row = db.query("SELECT * FROM ARReminderLog", one=True)
         self.assertEqual(row["CustomerID"], self.cust)
         self.assertEqual(row["SaleID"], self.sale_id)
@@ -166,6 +169,79 @@ class ARGstBalanceTests(DBTestCase):
         self.assertEqual(client.get(url).mimetype, "application/pdf")
         # Only the PDF opens up - the rest of Sales stays closed.
         self.assertEqual(client.get(f"/sales/{self.sale_id}/invoice").status_code, 302)
+
+
+class ARAccountMessageAndUpiTests(DBTestCase):
+    def setUp(self):
+        super().setUp()
+        self.cust = self.make_customer("Multi Co")
+        db.execute("UPDATE Customers SET Phone='9876543210' WHERE CustomerID=?", (self.cust,))
+        self.second = self.make_sale("INV-B", 10, 590, 0, 500)
+        self.first = self.make_sale("INV-A", 20, 1180, 300, 1000)
+        self.client = self.make_admin_client()
+
+    def make_sale(self, invoice, days_ago, total, received, taxable):
+        return db.execute("""INSERT INTO Sales (InvoiceNumber, CustomerID, SaleDate, Status, TotalAmount,
+                    AmountReceived, TaxableAmount) VALUES (?, ?, ?, 'Completed', ?, ?, ?)""",
+                          (invoice, self.cust, (date.today() - timedelta(days=days_ago)).isoformat(),
+                           total, received, taxable))
+
+    def remind(self, **extra):
+        return self.client.post("/reports/accounts-receivable/remind",
+                                data=dict(customer_id=str(self.cust), channel="WhatsApp", **extra)).get_json()
+
+    def set_upi(self):
+        db.execute("UPDATE CompanySettings SET UpiId='shop@bank' WHERE SettingsID=1")
+
+    def test_account_message_lists_every_open_invoice_oldest_first_even_when_searched(self):
+        self.set_upi()  # puts the message in a readable data-message attribute below
+        message = self.remind()["customer"]["message"]
+        self.assertTrue(message.startswith("Follow-up #2: "))
+        self.assertLess(message.index("Invoice INV-A"), message.index("Invoice INV-B"))
+        self.assertIn("Total ₹1,180.00, Received ₹300.00, Balance ₹880.00", message)
+        self.assertIn("Total balance due: ₹1,470.00", message)
+        html = self.client.get("/reports/accounts-receivable?view=summary&q=INV-B").data.decode()
+        self.assertIn("Total balance due: ₹1,470.00", html)
+
+    def test_remind_returns_updated_counts_for_the_invoice_and_the_customer(self):
+        data = self.remind(sale_id=str(self.first))
+        self.assertEqual(data["customer"]["contacts"], 1)
+        self.assertEqual(data["invoices"][str(self.first)]["contacts"], 1)
+        self.assertEqual(data["invoices"][str(self.second)]["contacts"], 0)
+        self.assertIn("Follow-up #2", data["invoices"][str(self.first)]["message"])
+        self.assertIn("Follow-up #2", data["customer"]["message"])
+
+    def test_buttons_carry_the_phone_pdf_and_qr_attributes(self):
+        self.set_upi()
+        for url in ("/reports/accounts-receivable?view=invoices", f"/sales/{self.first}/invoice"):
+            html = self.client.get(url).data.decode()
+            self.assertIn('data-phone="919876543210"', html, url)
+            self.assertIn(f'data-pdf-url="/sales/{self.first}/invoice.pdf"', html, url)
+            self.assertIn(f"customer_id={self.cust}&amp;sale_id={self.first}", html, url)
+            self.assertIn("UPI ID: shop@bank", html, url)
+        summary = self.client.get("/reports/accounts-receivable?view=summary").data.decode()
+        self.assertIn(f'data-qr-url="/reports/accounts-receivable/upi-qr?customer_id={self.cust}"', summary)
+
+    def test_upi_qr_is_for_the_exact_balance_and_absent_without_a_upi_id(self):
+        url = f"/reports/accounts-receivable/upi-qr?customer_id={self.cust}"
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertNotIn(b"js-wa-qr\"", self.client.get("/reports/accounts-receivable?view=summary").data)
+        self.set_upi()
+        for suffix, amount, note in (("", 1470, "Account dues"), (f"&sale_id={self.first}", 880, "Invoice INV-A")):
+            with mock.patch("upi_qr.build_upi_qr_png", wraps=upi_qr.build_upi_qr_png) as build:
+                resp = self.client.get(url + suffix)
+            self.assertEqual(resp.mimetype, "image/png")
+            self.assertTrue(resp.data.startswith(b"\x89PNG"))
+            self.assertEqual(build.call_args.args[2:], (amount, note))
+
+    def test_upi_qr_needs_accounts_receivable_or_sales_access(self):
+        self.set_upi()
+        db.execute("DELETE FROM RoleTabPermissions WHERE Role='Manager'")
+        client = self.make_role_client("Manager")
+        url = f"/reports/accounts-receivable/upi-qr?customer_id={self.cust}"
+        self.assertEqual(client.get(url).status_code, 302)
+        db.execute("INSERT INTO RoleTabPermissions (Role, TabKey, Allowed) VALUES ('Manager','sales',1)")
+        self.assertEqual(client.get(url).mimetype, "image/png")
 
 
 class ARReminderDueFlagTests(DBTestCase):

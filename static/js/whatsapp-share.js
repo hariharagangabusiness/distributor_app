@@ -1,74 +1,79 @@
-// "Send PDF on WhatsApp" buttons (.js-wa-pdf): shares the invoice PDF itself, never a link.
-// Where the browser can't share files, downloads the PDF and opens the chat to attach it by hand.
-// Dispatches 'wa-pdf-sent' on the button once done, for the page to log.
+// "Send PDF on WhatsApp" (.js-wa-pdf) and "Send with UPI QR" (.js-wa-qr). Both open the customer's own
+// chat (wa.me/<phone>) with the message filled in; the file is attached by hand, because the OS share
+// sheet ignores the phone number. Dispatches 'wa-pdf-sent' on the button, for the page to log.
 (function () {
-  var ready = new WeakMap();  // button -> File, kept for a second tap (see NotAllowedError below)
+  var current;
 
   function toast(text) {
-    var el = document.createElement('div');
+    if (current) current.remove();
+    var el = current = document.createElement('div');
     el.className = 'no-print';
     el.setAttribute('role', 'status');
     el.textContent = text;
     el.style.cssText = 'position:fixed;left:50%;bottom:20px;transform:translateX(-50%);z-index:2000;' +
-      'max-width:90%;padding:12px 18px;border-radius:6px;background:#222;color:#fff;font-size:14px';
+      'width:max-content;max-width:90%;padding:12px 18px;border-radius:6px;background:#222;color:#fff;font-size:14px';
     document.body.appendChild(el);
-    setTimeout(function () { el.remove(); }, 6000);
+    setTimeout(function () { el.remove(); }, 8000);
   }
 
-  function fetchPdf(url, name) {
-    return fetch(url, { credentials: 'same-origin' }).then(function (res) {
-      // A lost session or no access to Sales redirects to an HTML page with status 200.
-      if (!res.ok || (res.headers.get('Content-Type') || '').indexOf('application/pdf') !== 0) {
-        throw new Error('not a pdf');
-      }
-      return res.blob();
-    }).then(function (blob) { return new File([blob], name, { type: 'application/pdf' }); });
-  }
-
-  function download(file) {
+  function save(href, name) {
     var a = document.createElement('a');
-    a.href = URL.createObjectURL(file);
-    a.download = file.name;
+    a.href = href;
+    a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+  }
+
+  // Throws unless the response is the expected file (a lost session redirects to an HTML page).
+  function expect(type) {
+    return function (res) {
+      if (!res.ok || (res.headers.get('Content-Type') || '').indexOf(type) !== 0) throw new Error('not ' + type);
+      return res;
+    };
   }
 
   document.addEventListener('click', function (e) {
-    var btn = e.target.closest('.js-wa-pdf');
+    var btn = e.target.closest('.js-wa-pdf, .js-wa-qr');
     if (!btn || btn.disabled) return;
     var d = btn.dataset;
-    var name = 'Invoice_' + d.invoiceNo.replace(/[\\/]/g, '-') + '.pdf';
-    var canShare = !!(navigator.canShare &&
-      navigator.canShare({ files: [new File([''], name, { type: 'application/pdf' })] }));
+    var chat = 'https://wa.me/' + d.phone + '?text=' + encodeURIComponent(d.message);
+    var ref = String(d.invoiceNo || d.ref).replace(/[\\/]/g, '-');
     function done() { btn.dispatchEvent(new CustomEvent('wa-pdf-sent', { bubbles: true })); }
 
-    // Clipboard and the new tab must happen now, while the click still counts as a user gesture.
-    var copied = navigator.clipboard
-      ? navigator.clipboard.writeText(d.message).then(function () { return true; }, function () { return false; })
-      : Promise.resolve(false);
-    if (!canShare) {
-      window.open('https://wa.me/' + d.phone + '?text=' + encodeURIComponent(d.message), '_blank', 'noopener');
+    if (btn.classList.contains('js-wa-pdf')) {
+      var name = 'Invoice_' + ref + '.pdf';
+      // Everything here runs inside the click, so no pop-up blocker or lost clipboard permission.
+      if (navigator.clipboard) navigator.clipboard.writeText(d.message).catch(function () {});
+      save(d.pdfUrl, name);
+      window.open(chat, '_blank', 'noopener');
+      toast(name + ' downloaded — tap Attach (📎) in WhatsApp to send it');
+      done();
+      fetch(d.pdfUrl, { method: 'HEAD' }).then(expect('application/pdf')).catch(function () {
+        toast('Could not get the invoice PDF. Reload and check you are still logged in.');
+      });
+      return;
     }
 
     btn.disabled = true;
-    var cached = ready.get(btn);
-    (cached ? Promise.resolve(cached) : fetchPdf(d.pdfUrl, name)).then(function (file) {
-      if (!canShare) {
-        download(file);
+    var png = fetch(d.qrUrl).then(expect('image/png')).then(function (res) { return res.blob(); });
+    var copy;
+    try {  // the write must start inside the click; it accepts the still-loading image
+      copy = navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    } catch (err) {
+      copy = Promise.reject(err);
+    }
+    // Open the chat only after copying: switching tabs first would make the browser refuse the copy.
+    copy.then(function () { return true; }, function () { return false; }).then(function (copied) {
+      return png.then(function (blob) {
+        if (!copied) save(URL.createObjectURL(blob), 'UPI_QR_' + ref + '.png');
+        var tab = window.open(chat, '_blank');
+        if (tab) tab.opener = null; else window.location.href = chat;  // pop-up blocked after the wait
+        toast('UPI QR ready — paste or attach in WhatsApp');
         done();
-        return copied.then(function (ok) {
-          toast('Invoice PDF downloaded — attach it in WhatsApp' + (ok ? ' (message text copied)' : ''));
-        });
-      }
-      ready.set(btn, file);
-      return navigator.share({ files: [file], title: 'Invoice ' + d.invoiceNo, text: d.message }).then(done);
-    }).catch(function (err) {
-      if (err.name === 'AbortError') return;  // user closed the share sheet
-      // Some browsers (iOS Safari) drop the gesture while the PDF downloads; it's cached now.
-      toast(err.name === 'NotAllowedError' ? 'PDF ready — tap the button again to share'
-        : 'Could not get the invoice PDF. Reload and check you can open this sale.');
+      });
+    }).catch(function () {
+      toast('Could not get the UPI QR. Reload and check you are still logged in.');
     }).then(function () { btn.disabled = false; });
   });
 })();

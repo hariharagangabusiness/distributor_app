@@ -94,6 +94,7 @@ ENDPOINT_ALIASES = {
     "sales_live_report": "reports_gst.sales_live_report",
     "reports_hub": "reports_gst.reports_hub",
     "ar_remind": "reports_gst.ar_remind",
+    "ar_upi_qr": "reports_gst.ar_upi_qr",
     "ar_notes_list": "reports_gst.ar_notes_list",
     "ar_notes_add": "reports_gst.ar_notes_add",
     "accounts_receivable_invoices_pdf": "reports_gst.accounts_receivable_invoices_pdf",
