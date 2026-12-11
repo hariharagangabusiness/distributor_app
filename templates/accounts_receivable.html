@@ -62,14 +62,15 @@
           {% if c.ReminderDue %}<div class="badge text-bg-danger js-ar-due">Reminder due</div>{% endif %}
           <div class="badge text-bg-secondary js-ar-contacts{% if not c.ContactAttempts %} d-none{% endif %}">{{ c.ContactAttempts }} contact{{ '' if c.ContactAttempts == 1 else 's' }}</div></td>
         <td>
+          <div class="ar-row-actions">
           <button type="button" class="btn btn-sm btn-outline-secondary mobile-btn-full js-ar-notes"
-                  data-customer-id="{{ c.CustomerID }}" data-title="{{ c.CustomerName }}" title="Notes &amp; history"><i class="bi bi-journal-text"></i></button>
+                  data-customer-id="{{ c.CustomerID }}" data-title="{{ c.CustomerName }}" title="Notes &amp; history"><i class="bi bi-journal-text"></i><span class="d-none d-md-inline">Notes</span></button>
           {% if c.TelLink %}
           <a href="tel:+{{ c.TelLink }}" class="btn btn-sm btn-outline-brand mobile-btn-full js-ar-remind"
-             data-customer-id="{{ c.CustomerID }}" data-channel="Call" title="Call {{ c.CustomerName }}"><i class="bi bi-telephone"></i></a>
+             data-customer-id="{{ c.CustomerID }}" data-channel="Call" title="Call {{ c.CustomerName }}"><i class="bi bi-telephone"></i><span class="d-none d-md-inline">Call</span></a>
           <a href="https://wa.me/{{ c.TelLink }}?text={{ c.ReminderMessage|urlencode }}" target="_blank" rel="noopener"
              class="btn btn-sm btn-outline-success mobile-btn-full js-ar-remind js-ar-wa-text" data-phone="{{ c.TelLink }}"
-             data-customer-id="{{ c.CustomerID }}" data-channel="WhatsApp" title="WhatsApp {{ c.CustomerName }}"><i class="bi bi-whatsapp"></i></a>
+             data-customer-id="{{ c.CustomerID }}" data-channel="WhatsApp" title="WhatsApp {{ c.CustomerName }}"><i class="bi bi-whatsapp"></i><span class="d-none d-md-inline">WhatsApp</span></a>
           {% if upi_id %}
           <button type="button" class="btn btn-sm btn-outline-success mobile-btn-full js-wa-qr"
                   data-qr-url="{{ url_for('ar_upi_qr', customer_id=c.CustomerID) }}" data-ref="{{ c.AccountNumber or c.CustomerID }}"
@@ -79,6 +80,7 @@
           {% else %}
           <span class="text-muted small">No phone</span>
           {% endif %}
+          </div>
         </td>
       </tr>
       {% else %}<tr><td colspan="12" class="text-center text-muted py-4">{% if q %}No matches for your search.{% else %}No outstanding dues — everything's collected.{% endif %}</td></tr>{% endfor %}
@@ -163,13 +165,14 @@
         <td data-label="Received">{{ (r.AmountReceived)|inr(2) }}</td>
         <td data-label="Due" class="text-danger fw-bold">{{ (r.Due)|inr(2) }}</td>
         <td>
+          <div class="ar-row-actions">
           <a href="{{ url_for('sale_view', sid=r.SaleID) }}" class="btn btn-sm btn-outline-secondary mobile-btn-full">View</a>
           <button type="button" class="btn btn-sm btn-brand mobile-btn-full" data-bs-toggle="collapse" data-bs-target="#pay-{{ r.SaleID }}">Record Payment</button>
           <button type="button" class="btn btn-sm btn-outline-secondary mobile-btn-full js-ar-notes"
-                  data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-title="{{ r.CustomerName }} — {{ r.InvoiceNumber }}" title="Notes &amp; history"><i class="bi bi-journal-text"></i></button>
+                  data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-title="{{ r.CustomerName }} — {{ r.InvoiceNumber }}" title="Notes &amp; history"><i class="bi bi-journal-text"></i><span class="d-none d-md-inline">Notes</span></button>
           {% if r.TelLink %}
           <a href="tel:+{{ r.TelLink }}" class="btn btn-sm btn-outline-brand mobile-btn-full js-ar-remind"
-             data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="Call" title="Call {{ r.CustomerName }}"><i class="bi bi-telephone"></i></a>
+             data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="Call" title="Call {{ r.CustomerName }}"><i class="bi bi-telephone"></i><span class="d-none d-md-inline">Call</span></a>
           <a href="https://wa.me/{{ r.TelLink }}?text={{ r.ReminderMessage|urlencode }}" target="_blank" rel="noopener"
              class="btn btn-sm btn-outline-success mobile-btn-full js-ar-remind js-ar-remind-wa-invoice js-ar-wa-text" data-phone="{{ r.TelLink }}"
              data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="WhatsApp"
@@ -185,9 +188,10 @@
                   data-customer-id="{{ r.CustomerID }}" data-sale-id="{{ r.SaleID }}" data-channel="WhatsApp"><i class="bi bi-qr-code"></i> Send with UPI QR</button>
           {% endif %}
           <a href="{{ url_for('sale_invoice_pdf', sid=r.SaleID) }}" target="_blank" rel="noopener"
-             class="btn btn-sm btn-outline-secondary mobile-btn-full"
-             title="Open the invoice PDF in another tab, ready to attach to WhatsApp yourself"><i class="bi bi-file-earmark-pdf"></i></a>
+             class="btn btn-sm btn-outline-secondary mobile-btn-full ar-open-pdf"
+             title="Open the invoice PDF in another tab, ready to attach to WhatsApp yourself"><i class="bi bi-file-earmark-pdf"></i><span class="d-none d-md-inline">PDF</span></a>
           {% endif %}
+          </div>
         </td>
       </tr>
       <tr class="collapse" id="pay-{{ r.SaleID }}"><td colspan="13" class="bg-light">
